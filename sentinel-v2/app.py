@@ -27,6 +27,7 @@ def telemetry_snapshot(state,session_start):
     return {"mode":state.get("mode"),"session_start":session_start,"now":now,
             "status":state.get("status"),"healthy":bool(state.get("healthy")),
             "source":state.get("source"),"official_index":state.get("index") is not None,
+            "brti":state.get("index"),"index_age":state.get("index_age"),"index_rolling":state.get("index_rolling"),
             "ticker":market.get("ticker"),"strike":market.get("strike"),"spot":state.get("price"),
             "history":state.get("features",{}).get("history"),"book_age":state.get("book_age"),
             "venue_ages":{k:v.get("age") for k,v in state.get("venue",{}).items()},
@@ -82,7 +83,7 @@ class Research:
         f=features(s["bars"],price,now,s["tape"]) if price else features([],1,now,[])
         p=None
         if market and f["sigma_min"] and model_price:
-            p=settlement_probability(model_price,market["strike"],remaining,f["sigma_min"],s["known_final"])
+            p=settlement_probability(model_price,market["strike"],remaining,f["sigma_min"],s["known_final"],known_window=s.get("known_window"))
         reports=decide(f,p,s["book"],remaining,healthy,s["fee_multiplier"])
         budget_by={strategy:self.ledger.account(self.mode,strategy) for strategy in STRATEGIES}
         # Preserve periodic, non-selected research observations (including WAIT).
@@ -162,7 +163,9 @@ class Research:
                "status":"SCANNING" if healthy and f["history"]>=180 else "WARMING / WAIT",
                "healthy":healthy,"market":market,"remaining":max(0,remaining),"price":price,"model_price":model_price,
                "p_yes":p,"flip_risk":(1-p if model_price>=market["strike"] else p) if p is not None and market else None,
-               "source":s["source"],"index":s["index"],"features":f,"reports":reports,"book":s["book"],
+               "source":s["source"],"index":s["index"],"index_age":s.get("index_age"),
+               "index_rolling":s.get("index_rolling"),"known_window":s.get("known_window"),
+               "features":f,"reports":reports,"book":s["book"],
                "book_age":max(0,now-s["book_time"]) if s["book_time"] else None,
                "venue":s["venue"],"errors":s["errors"],"fee_note":s["fee_note"],
                "fee_multiplier":s["fee_multiplier"],"risk":self.risk,
@@ -232,10 +235,9 @@ def main():
     if not 0<args.risk<=10: parser.error("risk must be 0–10 virtual USD")
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
     data_path=Path(os.getenv("SENTINEL_DATA_DIR",BASE/"data"))
-    index_configured=bool(os.getenv("KALSHI_API_KEY_ID") and os.getenv("KALSHI_PRIVATE_KEY_PATH"))
-    live_name="live-index.sqlite3" if index_configured else "live-proxy.sqlite3"
+    live_name="live-index.sqlite3"
     db=args.db or (data_path/(f"{args.mode}-{int(time.time())}.sqlite3" if args.mode=="demo" else live_name))
-    ledger=Ledger(db); feed=DemoFeeds() if args.mode=="demo" else LiveFeeds(ledger)
+    ledger=Ledger(db); feed=DemoFeeds() if args.mode=="demo" else LiveFeeds(ledger,require_brti=True)
     research=Research(feed,ledger,args.mode,args.risk);research.start()
     server=ThreadingHTTPServer((args.host,args.port),make_handler(research))
     print(f"Sentinel V2 — {args.mode.upper()} PAPER ONLY — http://{args.host}:{args.port}",flush=True)
