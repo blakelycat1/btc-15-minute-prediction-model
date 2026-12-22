@@ -35,7 +35,7 @@ function render(s){
   last=s;const demo=s.mode==='demo',f=s.features||{},combined=s.reports?.combined||{},account=s.accounts?.combined||{}, market=s.market;
   set('mode',demo?'SYNTHETIC DEMO':'LIVE DATA RESEARCH');set('status',s.healthy?'● FEEDS READY':'● WAIT');$('status').className='led'+(s.healthy?' good':'');
   set('source',demo?'Accelerated synthetic scenario · not live market data':(s.source||'No model price')+' · official Kalshi outcomes only');
-  $('notice').innerHTML=demo?'<b>SYNTHETIC DEMO:</b> simulated data runs at 30× speed. Demo trades and results have no predictive meaning.':'<b>PAPER ONLY:</b> no real orders are possible. '+esc(s.source||'Feed warming')+' · '+esc(s.fee_note||'Fee verification pending')+'.';
+  $('notice').innerHTML=demo?'<b>SYNTHETIC DEMO:</b> simulated data runs at 30× speed. Demo trades and results have no predictive meaning.':'<b>PAPER ONLY:</b> no real orders are possible. '+esc(s.source||'Feed warming')+' · '+esc(s.fee_note||'Fee verification pending')+' · Book: '+esc(s.book_transport||'warming')+'.';
   const rem=Math.max(0,Math.floor(s.remaining||0));set('countdown',market?String(Math.floor(rem/60)).padStart(2,'0')+':'+String(rem%60).padStart(2,'0'):'—:—');
   $('progress').style.width=Math.min(100,rem/9)+'%';set('marketTicker',market?.ticker||'No active contract');
   set('priceLabel',demo?'SYNTHETIC PRICE':'OFFICIAL BRTI');set('price',usd(demo?s.price:s.index));
