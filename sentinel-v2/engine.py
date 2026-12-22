@@ -7,7 +7,7 @@ from math import erf, sqrt, log, isfinite
 from statistics import median, stdev, mean
 from typing import Iterable
 
-VERSION = "2.1.0-brti"
+VERSION = "2.2.0-brti-execution"
 STRATEGIES = ("combined", "trend", "breakout", "sweep", "order_flow")
 LABELS = {"combined":"Sentinel confluence", "trend":"Trend continuation",
           "breakout":"Breakout confirmation", "sweep":"Liquidity sweep",
@@ -186,15 +186,22 @@ def decide(f, p_yes, asks, remaining, healthy, multiplier=1., ceiling=.70, min_e
             checks={"History":f["history"]>=180,"BTC trend":trend,"Market structure":structure,
                     "Sweep / follow-through":structure,"Taker pressure":pressure,"Volume":volume,
                     "Contract price":ask is not None and ask<=ceiling,"Net edge":edge is not None and edge>=min_edge}
-            core=all((checks["History"],checks["Contract price"],checks["Net edge"],healthy,65<remaining<870))
-            specific={"combined": trend and structure and pressure and volume,
-                      "trend":trend and pressure,
-                      "breakout":breakout and pressure,
-                      "sweep":sweep and pressure,
-                      "order_flow":pressure and volume}[strategy]
+            # Keep the exact original gates, but record each side's distinct failure.
+            required={"History":checks["History"],"Contract price":checks["Contract price"],
+                      "Net edge":checks["Net edge"],"Feed ready":healthy,
+                      "Entry window":65<remaining<870,"Taker pressure":pressure}
+            extra={"combined":{"BTC trend":trend,"Market structure":structure,"Volume":volume},
+                   "trend":{"BTC trend":trend},"breakout":{"Breakout confirmed":breakout},
+                   "sweep":{"Sweep confirmed":sweep},"order_flow":{"Volume":volume}}[strategy]
+            required.update(extra)
+            failed=[name for name,passed in required.items() if not passed]
+            # Diagnostic ONLY: how often a separate lower-edge rule would qualify.
+            # It cannot initiate a simulated or real order and is not a return estimate.
+            shadow_3pp=all(v for k,v in required.items() if k!="Net edge") and edge is not None and edge>=.03
             candidates.append(dict(side=side,probability=p,ask=ask,edge=edge,checks=checks,
-                                   eligible=bool(core and specific)))
+                                   failed_gates=failed,shadow_3pp_eligible=bool(shadow_3pp),eligible=not failed))
         eligible=[c for c in candidates if c["eligible"]]
         best=max(eligible or candidates,key=lambda c:-2 if c["edge"] is None else c["edge"])
-        reports[strategy]={**best,"signal":best["side"].upper() if eligible else "WAIT"}
+        reports[strategy]={**best,"signal":best["side"].upper() if eligible else "WAIT",
+                           "sides":{c["side"]:{k:c[k] for k in ("probability","ask","edge","failed_gates","shadow_3pp_eligible","eligible")} for c in candidates}}
     return reports
