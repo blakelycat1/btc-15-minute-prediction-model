@@ -1,60 +1,24 @@
 <!DOCTYPE html>
 <html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sentinel V2 — Research Console</title><link rel="stylesheet" href="/style.css">
-</head>
-<body>
-<header class="top"><div class="brand"><div class="mark"><span></span></div><div><strong>SENTINEL</strong><small>RESEARCH CONSOLE / V2</small></div></div><div class="topright"><span class="tag" id="mode">CONNECTING</span><span class="tag paper">PAPER ONLY</span><span class="led" id="status"><i></i>WAIT</span></div></header>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sentinel V3 — Bitcoin Predictions</title><link rel="stylesheet" href="/style.css"></head>
+<body><header class="top"><div class="brand"><div class="mark"><span></span></div><div><strong>SENTINEL</strong><small>V3 / BTC PREDICTIONS</small></div></div><div class="topright"><span class="tag" id="mode">CONNECTING</span><span class="tag paper">PREDICTION ONLY</span><span class="led" id="status"><i></i>WAIT</span></div></header>
 <main>
-<section class="hero">
-  <div><div class="overline">BTC / USD · 15 MINUTE MARKET</div><h1>Market intelligence<span>.</span></h1><p id="source">Waiting for feed status</p></div>
-  <div class="clock"><span>WINDOW CLOSES IN</span><strong id="countdown">—:—</strong><div class="progress"><i id="progress"></i></div><small id="marketTicker">No active contract</small></div>
-</section>
-<div class="notice" id="notice"><b>Paper research.</b> No actual orders can be submitted by this application.</div>
+<section class="hero"><div><div class="overline">BTC / USD · 15 MINUTE MARKET</div><h1>Bitcoin forecast<span>.</span></h1><p id="source">Waiting for official index and market</p></div><div class="clock"><span>WINDOW CLOSES IN</span><strong id="countdown">—:—</strong><div class="progress"><i id="progress"></i></div><small id="marketTicker">No active contract</small></div></section>
+<div class="notice" id="notice"><b>Prediction only.</b> No actual or simulated orders. Models are experimental.</div>
 <section class="metrics">
   <article><span id="priceLabel">OFFICIAL BRTI</span><strong id="price">—</strong><small id="spotChange">60s index average —</small></article>
   <article><span>SETTLEMENT STRIKE</span><strong id="strike">—</strong><small id="distance">Distance —</small></article>
-  <article><span>MODEL YES PROBABILITY</span><strong id="prob">—</strong><small id="flip">Flip risk —</small></article>
-  <article><span>COMBINED PAPER P&L</span><strong id="pnl">—</strong><small id="tradeStat">No closed trades</small></article>
+  <article><span>EXPECTED SETTLEMENT AVG</span><strong id="expected">—</strong><small>Final 60-second index average</small></article>
+  <article><span>MODEL DIRECTION</span><strong id="decision">WAIT</strong><small id="confidence">Confidence —</small></article>
 </section>
 <section class="mainGrid">
-  <article class="panel chartPanel">
-    <div class="panelHead"><div><h2>BTC price history</h2><p>Completed 1-minute bars · reference price</p></div><span id="history" class="tag">0 / 180</span></div>
-    <canvas id="chart" aria-label="BTC price history graph"></canvas>
-    <div class="chartFoot" id="returns"></div>
-  </article>
-  <article class="panel decision">
-    <div class="panelHead"><div><h2>Decision engine</h2><p>Combined confluence · no quota</p></div><span id="decision" class="pill">WAIT</span></div>
-    <div class="sidePrice"><div><small>YES ASK</small><b id="yes">—</b></div><div><small>NO ASK</small><b id="no">—</b></div></div>
-    <div class="checks" id="checks"></div>
-    <div class="bottomInfo"><span>Evaluated side <b id="side">—</b></span><span>Net edge <b id="edge">—</b></span></div>
-  </article>
+  <article class="panel chartPanel"><div class="panelHead"><div><h2>BTC price history</h2><p>Coinbase completed minute bars · context only</p></div><span id="history" class="tag">0 / 180</span></div><canvas id="chart" aria-label="BTC price history graph"></canvas><div class="chartFoot" id="returns"></div></article>
+  <article class="panel"><div class="panelHead"><div><h2>Live probabilities</h2><p>Estimated odds of the market outcome</p></div></div><div class="sidePrice"><div><small>YES PROBABILITY</small><b id="yes">—</b></div><div><small>NO PROBABILITY</small><b id="no">—</b></div></div><div class="flowbar"><i id="probbar"></i></div><div class="structure" id="v3Metrics"></div><small class="fine" id="comparison">Market midpoint — · V2.2 reference —</small></article>
 </section>
-<section class="mainGrid equal">
-  <article class="panel">
-    <div class="panelHead"><div><h2>Order flow</h2><p>10-second taker notional · two venues</p></div><span class="tag" id="tape">WAIT</span></div>
-    <div class="flowNums"><div><small>AGGRESSIVE BUY</small><strong id="buy">—</strong></div><div><small>AGGRESSIVE SELL</small><strong id="sell">—</strong></div></div>
-    <div class="flowbar"><i id="flowbar"></i></div><div class="bottomInfo"><span>Buy share <b id="share">—</b></span><span>Volume ratio <b id="volume">—</b></span></div>
-    <div class="feedlist" id="feeds"></div>
-  </article>
-  <article class="panel">
-    <div class="panelHead"><div><h2>Market structure</h2><p>Prior 30 completed minute range</p></div><span class="tag">EXPERIMENTAL</span></div>
-    <div class="structure" id="structure"></div>
-    <small class="fine">A sweep or retest is identified using completed candles, not future candle data. Exact Alter thresholds are unknown.</small>
-  </article>
-</section>
-<section class="panel">
-  <div class="panelHead"><div><h2>Strategy laboratory</h2><p>Independent $500 virtual ledgers · maximum $10 virtual risk per entry</p></div><a class="action" href="/api/trades.csv">Export CSV ↗</a></div>
-  <div class="tableWrap"><table><thead><tr><th>STRATEGY</th><th>STATUS</th><th>CLOSED / OPEN</th><th>WIN RATE</th><th>NET P&L</th><th>MAX DRAWDOWN</th><th>BRIER ↓</th></tr></thead><tbody id="strategies"></tbody></table></div>
-  <small class="fine">Brier score measures probability error (lower is better). Small samples are not proof of an edge.</small>
-</section>
-<section class="mainGrid equal">
-  <article class="panel"><div class="panelHead"><div><h2>Trade journal</h2><p>Observed depth-based hypothetical fills</p></div><a class="action" href="/api/audit.zip">Audit ZIP ↗</a></div><div class="tableWrap"><table><thead><tr><th>STRATEGY</th><th>SIDE</th><th>ENTRY × QTY</th><th>RESULT</th><th>P&L</th></tr></thead><tbody id="trades"></tbody></table></div></article>
-  <article class="panel"><div class="panelHead"><div><h2>Quote survival</h2><p>Delayed snapshots may be missing; real fills differ</p></div></div><div class="tableWrap"><table><thead><tr><th>STRATEGY</th><th>DELAY</th><th>ASK</th><th>DEPTH</th><th>STATUS</th></tr></thead><tbody id="probes"></tbody></table></div></article>
-</section>
-<section class="panel"><div class="panelHead"><div><h2>Decision log</h2><p>Signals, rejections, paper fills and settlement</p></div></div><div id="events" class="events"></div></section>
-<footer><span>Sentinel V2 · An independent research prototype</span><span id="lastUpdate">No updates</span></footer>
-</main>
-<script src="/app.js" defer></script>
-</body></html>
+<section class="panel"><div class="panelHead"><div><h2>Forecast accuracy by time remaining</h2><p>Fixed checkpoints, compared with finalized Kalshi outcomes. Lower Brier error is better.</p></div><a class="action" href="/api/v3/audit.zip">Forecast audit ZIP ↗</a></div>
+<div class="bottomInfo"><span id="count">0 forecasts · 0 graded</span><span id="v3Compute">Compute timing —</span></div>
+<div class="tableWrap"><table><thead><tr><th>TIME LEFT</th><th>GRADED</th><th>CORRECT</th><th>ACCURACY</th><th>V3 BRIER</th><th>PAIRED COUNT</th><th>V2.2 BRIER*</th><th>V3 BRIER*</th><th>MARKET BRIER*</th></tr></thead><tbody id="v3Scores"></tbody></table></div>
+<small class="fine">*Paired results use only identical markets/checkpoints with all three forecasts. Repeated checkpoints share one market outcome; small samples do not establish accuracy.</small></section>
+<section class="panel"><div class="panelHead"><div><h2>Recent predictions</h2><p>Recorded forecasts are never revised after the fact.</p></div></div><div class="tableWrap"><table><thead><tr><th>MARKET</th><th>TIME LEFT</th><th>YES PROB.</th><th>FORECAST</th><th>OUTCOME</th><th>ASSESSMENT</th></tr></thead><tbody id="forecasts"></tbody></table></div></section>
+<section class="mainGrid equal"><article class="panel"><div class="panelHead"><div><h2>Official index &amp; streaming feeds</h2><p>Price inputs and auxiliary public trade flow</p></div></div><div class="structure" id="feedMetrics"></div><div class="feedlist" id="feeds"></div></article><article class="panel"><div class="panelHead"><div><h2>Research notes</h2><p>Prediction model status</p></div></div><div class="structure" id="structure"></div><small class="fine">The probability model uses observed BRTI volatility, shrunk momentum and optional order flow. It does not guarantee a market outcome. An unavailable input is not fabricated.</small><a class="action" href="/api/audit.zip">V2.2 historical audit ↗</a></article></section>
+<footer><span>Sentinel V3 · Prediction only</span><span id="lastUpdate">No updates</span></footer></main><script src="/app.js" defer></script></body></html>
