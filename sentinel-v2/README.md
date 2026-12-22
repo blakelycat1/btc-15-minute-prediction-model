@@ -9,7 +9,7 @@ An independent paper-only research prototype inspired by visible behavior in the
 3. Open http://127.0.0.1:8000 in a browser (refresh once if the page opens before the service). Keep the command window open.
 4. The **SYNTHETIC DEMO** banner is intentional. The deterministic synthetic price path runs at 30× speed; all demo balances and results are fictional.
 
-To try the **live-data paper-only mode**, close the demo window and double-click `START-LIVE-PAPER.bat`. It uses public read-only API calls and may spend time warming up. Never interpret synthetic results as proof of trading performance.
+To try the **live-data paper-only mode**, close the demo window and double-click `START-LIVE-PAPER.bat`. It requires an authenticated read-only official BRTI feed in addition to public exchange data and may spend time warming up. Never interpret synthetic results as proof of trading performance.
 
 Mac/Linux or another terminal:
 ```sh
@@ -17,7 +17,7 @@ python3 app.py --mode demo
 # OR
 python3 app.py --mode live
 ```
-No installs or API keys are needed for default demo/public proxy mode. A full demo window can take about 30 seconds; it does not force an entry.
+Demo mode needs no API keys; live mode requires the official BRTI credentials and dependencies below. A full demo window can take about 30 seconds; it does not force an entry.
 
 ## What is implemented
 
@@ -25,7 +25,7 @@ No installs or API keys are needed for default demo/public proxy mode. A full de
 - Public Coinbase & Kraken spot trade tape: deduplicated aggressive notional, 10s buy/sell imbalance, volume relative to prior six 10s buckets, recent timestamps and feed gap gating.
 - Coinbase completed minute history with 180 contiguous minutes required, SQLite candle persistence, 1/5/15/60m returns, prior 30-bar support/resistance, breakout/retest and sweep/reversal confirmation.
 - Experimentally estimated probability using an arithmetic Brownian final-minute average approximation, recent realized volatility, distance from the published strike and time remaining. Does not claim Alter's proprietary formula.
-- Optional authenticated official BRTI index feed; otherwise the model uses a clearly marked Coinbase spot proxy. Probability calculations still approximate index volatility from Coinbase.
+- Required authenticated official BRTI index feed in live mode. No Coinbase fallback for model price. Probability calculations still approximate index volatility from Coinbase; the model is experimental rather than a guaranteed forecast.
 - Five independent research strategies: combined, trend continuation, breakout confirmation, sweep, and order flow.
 - YES/NO/WAIT, no trade quota, no entry in first 30s or last 65s, a 70¢ quote ceiling and minimum 5 percentage point estimated net edge.
 - Virtual $500 per strategy and at most $10/2% of available equity virtual risk per entry; one fill per strategy per window. No real orders or account balance access.
@@ -35,32 +35,32 @@ No installs or API keys are needed for default demo/public proxy mode. A full de
 - Independent ledgers with closed/open count, profit after estimated fees, win rate, realized max drawdown, and selected-trade Brier score. Includes minute research observations and audit CSV/ZIP exports.
 - Responsive dashboard with BTC reference-price chart, countdown, confluence, order flow, gates, journal and decision log.
 
-## Live data and official index options
+## Required official BRTI price source
 
-Default live mode is **public-data, spot-proxy paper research**. It does not substitute spot prices for final settlement results. Official index ticks are not necessarily the single-exchange price.
+This BRTI-specific branch runs **official index paper research only** in live mode. It will wait if the index is missing, stale, or inaccessible. The dashboard shows BRTI and Kalshi's provided trailing 60-second average, including the number of observed ticks. Supporting Coinbase/Kraken tape and Coinbase candle indicators remain separate.
 
-For a Kalshi account with access to CF Benchmarks streaming market data, optionally install:
+For a Kalshi account with access to CF Benchmarks streaming market data, install:
 ```sh
 python -m pip install -r requirements-index.txt
 ```
 Set environment variables privately before launching:
 - `KALSHI_API_KEY_ID`: the API key ID permitted to access market-data feeds.
-- `KALSHI_PRIVATE_KEY_PATH`: absolute path to your RSA private key PEM, kept outside the repository.
+- `KALSHI_PRIVATE_KEY_PATH`: absolute path to your Ed25519 or RSA private key PEM, kept outside the repository.
 - `SENTINEL_DATA_DIR`: optional durable directory for SQLite history.
 - `SENTINEL_DASHBOARD_PASSWORD`: optional password for web dashboard and exports; basic-auth username is `sentinel`. Use HTTPS when hosting.
 
-The optional index connection only subscribes to `cfbenchmarks_value` for BRTI. It never subscribes to orders or places orders. If index credentials are configured but the feed is unreachable, the bot waits. Do not paste secrets in chats or source code. Default proxy and official-index live databases are separate. Demo gets a new database each launch.
+The authenticated index connection only subscribes to `cfbenchmarks_value` for BRTI. It never subscribes to orders or places orders. If index credentials are configured but the feed is unreachable, the bot waits. Do not paste secrets in chats or source code. The official-index ledger uses live-index.sqlite3; the original proxy ledger is not reused. Demo gets a new database each launch.
 
 ### Render deployment (after source is uploaded)
 
-This ZIP contains a complete Python web service; deploy its **contents** from the root of a GitHub repo, or as a subdirectory with Render Root Directory set to that subdirectory. Do not overwrite your current deployed branch without reviewing it first. Suggested separate branch: `sentinel-v2`.
+This ZIP contains a complete Python web service; deploy its **contents** from the root of a GitHub repo, or as a subdirectory with Render Root Directory set to that subdirectory. Do not overwrite your current deployed branch without reviewing it first. Staged branch: `sentinel-v2-brti`; Render Root Directory stays `sentinel-v2`.
 
 A single-instance Python web service can use:
-- Build command: `python -m compileall -q .` (no base dependencies)
+- Build command: `pip install -r requirements.txt && python -m unittest discover -s tests -v`
 - Start command: `python app.py --mode live --host 0.0.0.0`
 - Health check: `/healthz` (process liveness only; check `/api/state` for actual feed health)
 - Uses Render's assigned `PORT` automatically.
-- For official-index support, use build command `pip install -r requirements-index.txt && python -m compileall -q .`, set the key ID and securely configure the key file path. Never commit a key.
+- In Render Environment, add `KALSHI_API_KEY_ID`, add a Secret File named `kalshi.key` holding your private PEM, and set `KALSHI_PRIVATE_KEY_PATH=/etc/secrets/kalshi.key`. Never commit a key. Save only while preserving an ongoing test, then intentionally switch to the staged branch and deploy.
 - Configure a private dashboard password before sharing the hosted link if you want to restrict access.
 
 A free web service can sleep and discard local filesystem changes. A long-running forward paper research session needs an always-on service and durable storage. If selecting a paid instance/disk, review pricing and confirm first. Set `SENTINEL_DATA_DIR` to the persistent disk's mount path; do not point it at a build-time directory. Run only one application instance with this SQLite ledger.
@@ -79,7 +79,7 @@ During development the Python tests, demo API and downloadable audit ZIP were ve
 
 ## Deliberate limitations
 
-This first implementation is BTC only and two spot venues, rather than the four assets and nine feeds visible in Alter. It omits options, derivatives, news, machine learning memory, and alternate-market pricing. The quote transport uses bounded REST polling (not a production low-latency orderbook stream). No guarantee exists that a quote received is still available; a 250ms observation may be missing. The simplified probability is uncalibrated, uses proxy volatility, ignores drift and non-normal tails, and does not establish an edge. The 60s settlement model requires a complete observed official prefix during the final minute; new paper entries are disabled before then anyway. Feed failures produce WAIT. Demo results are not live performance.
+This first implementation is BTC only and two spot venues, rather than the four assets and nine feeds visible in Alter. It omits options, derivatives, news, machine learning memory, and alternate-market pricing. The quote transport uses bounded REST polling (not a production low-latency orderbook stream). No guarantee exists that a quote received is still available; a 250ms observation may be missing. The simplified probability is uncalibrated, uses proxy volatility, ignores drift and non-normal tails, and does not establish an edge. The final-minute probability uses the exchange-provided quarter-hour window average and verified count, rather than an unverified reconstructed index; new paper entries remain disabled before then. Feed failures produce WAIT. Demo results are not live performance.
 
 Thresholds, risk limit, and independent strategy filters are experimental choices, not recovered Alter settings. Fee calculations are simplified standard taker estimates using a discovered series multiplier when available and conservatively rounding per price level. Check actual fee schedules and market rules before interpreting P&L. The application never uses real funds.
 
