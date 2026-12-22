@@ -30,6 +30,8 @@ def telemetry_snapshot(state,session_start):
             "brti":state.get("index"),"index_age":state.get("index_age"),"index_rolling":state.get("index_rolling"),
             "ticker":market.get("ticker"),"strike":market.get("strike"),"spot":state.get("price"),
             "history":state.get("features",{}).get("history"),"book_age":state.get("book_age"),
+            "version":state.get("version"),"book_transport":state.get("book_transport"),
+            "decision_counts":state.get("decision_counts",{}),
             "venue_ages":{k:v.get("age") for k,v in state.get("venue",{}).items()},
             "feed_errors":{k:str(v)[:150] for k,v in state.get("errors",{}).items() if v},
             "research_error":bool(state.get("error")),
@@ -41,7 +43,7 @@ class Research:
         self.feed=feed;self.ledger=ledger; self.mode=mode; self.risk=risk
         self.lock=threading.RLock(); self.state={"mode":mode,"status":"STARTING","version":VERSION}
         self.pending={}; self.last_events={}; self.last_settle=0
-        self.cooldown={};self.stop=threading.Event();self.last_snapshot_key=None
+        self.cooldown={};self.stop=threading.Event();self.last_snapshot_key=None; self.sampled_ready=set(); self.decision_counts={k:{"signals":0,"fills":0,"rejections":{},"shadow_3pp_minutes":0} for k in STRATEGIES}
         self.session_start=time.time();self.last_heartbeat=0.
     def start(self):
         self.feed.start()
@@ -86,13 +88,23 @@ class Research:
             p=settlement_probability(model_price,market["strike"],remaining,f["sigma_min"],s["known_final"],known_window=s.get("known_window"))
         reports=decide(f,p,s["book"],remaining,healthy,s["fee_multiplier"])
         budget_by={strategy:self.ledger.account(self.mode,strategy) for strategy in STRATEGIES}
-        # Preserve periodic, non-selected research observations (including WAIT).
+        # Preserve one unavailable sample AND one recovered/ready sample per minute.
+        # A minute boundary alone must not lock all research observations to missing history.
         snapshot_key=(ticker,int(now//60))
-        if ticker and snapshot_key!=self.last_snapshot_key:
-            self.ledger.audit(self.mode,now,ticker,"all","OBSERVATION",{"source":s["source"],"healthy":healthy,
+        if snapshot_key!=self.last_snapshot_key:
+            self.last_snapshot_key=snapshot_key; self.sampled_ready=set()
+        ready=bool(healthy and f["history"]>=180 and p is not None)
+        if ticker and ready not in self.sampled_ready:
+            self.ledger.audit(self.mode,now,ticker,"all","OBSERVATION" if ready else "OBSERVATION_UNREADY",
+                {"source":s["source"],"healthy":healthy,"sample_ready":ready,
                 "p_yes":p,"model_price":model_price,"remaining":remaining,"features":f,
-                "reports":reports,"market":market,"asks":s["book"],"fee_multiplier":s["fee_multiplier"]})
-            self.last_snapshot_key=snapshot_key
+                "reports":reports,"market":market,"asks":s["book"],"fee_multiplier":s["fee_multiplier"],
+                "book_transport":s.get("book_transport","synthetic" if self.mode=="demo" else "REST")})
+            self.sampled_ready.add(ready)
+            if ready:
+                for strategy,report in reports.items():
+                    if any(x["shadow_3pp_eligible"] for x in report["sides"].values()):
+                        self.decision_counts[strategy]["shadow_3pp_minutes"]+=1
         # No observations are graded from spot or model predictions: only actual final market result.
         for strategy,report in reports.items():
             key=(strategy,ticker)
@@ -103,8 +115,9 @@ class Research:
                 # Require sufficient fresh tape and depth, then schedule a delayed observed-book fill.
                 self.pending[key]={"ts":now,"wall":time.monotonic(),"side":report["side"],
                     "p":report["probability"],"ask":report["ask"],"captured":set(),"attempted":False,"source":s["source"]}
+                self.decision_counts[strategy]["signals"]+=1
                 self.ledger.audit(self.mode,now,ticker,strategy,"SIGNAL",{"report":report,"source":s["source"],
-                    "features":f,"market":market,"book_received":s["book_time"]})
+                    "features":f,"market":market,"book_received":s["book_time"],"book_transport":s.get("book_transport")})
             elif report["signal"]=="WAIT":
                 reason=("data not ready" if not healthy else "missing history" if f["history"]<180 else
                         "no qualified signal")
@@ -116,6 +129,7 @@ class Research:
             strategy,pticker=key
             elapsed=(time.monotonic()-pend["wall"])*1000
             book_age=(s["book_time"]-pend["ts"])*1000
+            book_observed_after=s.get("book_observed_after",s["book_time"]-(s["book_rtt"] or 0))
             same=pticker==ticker
             source_same=s["source"]==pend["source"]
             levels=s["book"].get(pend["side"],[]) if same else []
@@ -126,7 +140,7 @@ class Research:
                 if target in pend["captured"]: continue
                 if (same and levels and source_same and 0<=now-s["book_time"]<3 and
                     target<=book_age<=target+200 and (self.mode=="demo" or
-                    s["book_time"]-(s["book_rtt"] or 0)>=pend["ts"]+target/1000)):
+                    book_observed_after>=pend["ts"]+target/1000)):
                     self.ledger.probe(self.mode,pticker,strategy,pend["ts"],target,s["book_time"],levels[0][0],levels[0][1],"synthetic" if self.mode=="demo" else "observed")
                     pend["captured"].add(target)
                 elif elapsed>target+350 or not same:
@@ -135,20 +149,43 @@ class Research:
             # Wait for one genuinely post-signal book observed at least one second later.
             if not pend["attempted"] and (elapsed>=1000 or not same):
                 fresh_delayed=(same and levels and healthy and source_same and 0<=now-s["book_time"]<3 and
-                    (self.mode=="demo" or s["book_time"]-(s["book_rtt"] or 0)>=pend["ts"]+1))
+                    (self.mode=="demo" or book_observed_after>=pend["ts"]+1))
                 if fresh_delayed or elapsed>=3000 or not same:
                     pend["attempted"]=True
                     rep=reports.get(strategy,{})
-                    if fresh_delayed and rep.get("eligible") and rep.get("side")==pend["side"] and remaining>65:
+                    rejection=None
+                    side_report=rep.get("sides",{}).get(pend["side"],{})
+                    if not same: rejection="Market rolled over"
+                    elif not healthy: rejection="Feed became unhealthy"
+                    elif f["history"]<180: rejection="Completed candle history missing"
+                    elif not source_same: rejection="Index transport changed"
+                    elif remaining<=65: rejection="Entry window closed"
+                    elif not levels: rejection="No displayed depth for signal side"
+                    elif not fresh_delayed: rejection="No verified post-signal quote within 3 seconds"
+                    elif not side_report.get("eligible"):
+                        rejection="Signal no longer qualifies: "+", ".join(side_report.get("failed_gates") or ["Unknown"])
+                    elif not rep.get("eligible") or rep.get("side")!=pend["side"]:
+                        rejection="Preferred side changed"
+                    else:
                         prob=min(pend["p"],rep["probability"])
                         account=budget_by[strategy]
                         budget=max(0,min(self.risk,account["equity"]*.02,account["available"]))
                         fill=estimate_fill(levels,prob,budget,multiplier=s["fee_multiplier"])
                         if fill and self.ledger.insert(self.mode,strategy,ticker,pend["side"],now,market["close"],fill,prob,s["source"]):
+                            self.decision_counts[strategy]["fills"]+=1
                             self.ledger.audit(self.mode,now,ticker,strategy,"PAPER_FILL",{"fill":fill,
-                                "signal_ts":pend["ts"],"observed_book_ts":s["book_time"],"source":s["source"]})
-                        else: self.ledger.audit(self.mode,now,ticker,strategy,"NO_FILL",{"reason":"Insufficient depth, edge, or virtual balance"})
-                    else: self.ledger.audit(self.mode,now,pticker,strategy,"NO_FILL",{"reason":"Signal expired, feed unhealthy, or quote unavailable"})
+                                "signal_ts":pend["ts"],"observed_book_ts":s["book_time"],"source":s["source"],
+                                "book_transport":s.get("book_transport"),"book_observed_after":book_observed_after})
+                        else: rejection="Depth, net edge at conservative probability, or virtual balance"
+                    if rejection:
+                        counts=self.decision_counts[strategy]["rejections"]
+                        counts[rejection]=counts.get(rejection,0)+1
+                        self.ledger.audit(self.mode,now,pticker,strategy,"NO_FILL",{
+                            "reason":rejection,"signal_side":pend["side"],"signal_p":pend["p"],"signal_ask":pend["ask"],
+                            "recheck":side_report,"book_transport":s.get("book_transport"),"book_received":s["book_time"],
+                            "book_observed_after":book_observed_after,"elapsed_ms":round(elapsed,1),
+                            "fresh_delayed":bool(fresh_delayed),"healthy":healthy,"history":f["history"],
+                            "remaining":remaining,"source":s["source"]})
                     self.cooldown[key]=time.monotonic()+10
             if pend["attempted"] and len(pend["captured"])==len(PROBES): self.pending.pop(key,None)
         # Bound in-memory decision keys across long uptime.
@@ -167,6 +204,8 @@ class Research:
                "index_rolling":s.get("index_rolling"),"known_window":s.get("known_window"),
                "features":f,"reports":reports,"book":s["book"],
                "book_age":max(0,now-s["book_time"]) if s["book_time"] else None,
+               "book_transport":s.get("book_transport","synthetic" if self.mode=="demo" else "REST"),
+               "decision_counts":json.loads(json.dumps(self.decision_counts)),
                "venue":s["venue"],"errors":s["errors"],"fee_note":s["fee_note"],
                "fee_multiplier":s["fee_multiplier"],"risk":self.risk,
                "chart":[[b.minute,b.close] for b in s["bars"][-180:]],
