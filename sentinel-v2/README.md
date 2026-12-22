@@ -35,6 +35,13 @@ Demo mode needs no API keys; live mode requires the official BRTI credentials an
 - Independent ledgers with closed/open count, profit after estimated fees, win rate, realized max drawdown, and selected-trade Brier score. Includes minute research observations and audit CSV/ZIP exports.
 - Responsive dashboard with BTC reference-price chart, countdown, confluence, order flow, gates, journal and decision log.
 
+## Execution diagnostics (V2.2)
+
+- Candle refresh targets the minute boundary and retries missing completed candles every four seconds, with error backoff. The 180 consecutive completed candle gate is unchanged; no forward-filling.
+- Read-only authenticated Kalshi order-book WebSocket supplies validated snapshot/delta updates for the current BTC 15-minute market, with sequence and exchange timestamp validation, crossed-book exclusion and REST fallback. No private order subscription or trading commands. After gaps, wait for a fresh snapshot. A paper fill still needs a genuine post-signal quote at least one second later and the original strategy/edge conditions must remain valid.
+- Preserve one unavailable and one ready research observation per minute instead of recording only at the invalid minute boundary. Both sides' exact gates and no-fill reasons are exported; heartbeats include quote transport, signal/fill/rejection counts, and a separate 3-percentage-point diagnostic count. The 3pp diagnostic is a counter only (not simulated fills or performance); all five actual paper strategy gates remain at 5pp.
+- Verify new live stream behavior after deploy. REST is an honest fallback if the stream is unavailable; no quote is fabricated.
+
 ## Required official BRTI price source
 
 This BRTI-specific branch runs **official index paper research only** in live mode. It will wait if the index is missing, stale, or inaccessible. The dashboard shows BRTI and Kalshi's provided trailing 60-second average, including the number of observed ticks. Supporting Coinbase/Kraken tape and Coinbase candle indicators remain separate.
@@ -79,7 +86,7 @@ During development the Python tests, demo API and downloadable audit ZIP were ve
 
 ## Deliberate limitations
 
-This first implementation is BTC only and two spot venues, rather than the four assets and nine feeds visible in Alter. It omits options, derivatives, news, machine learning memory, and alternate-market pricing. The quote transport uses bounded REST polling (not a production low-latency orderbook stream). No guarantee exists that a quote received is still available; a 250ms observation may be missing. The simplified probability is uncalibrated, uses proxy volatility, ignores drift and non-normal tails, and does not establish an edge. The final-minute probability uses the exchange-provided quarter-hour window average and verified count, rather than an unverified reconstructed index; new paper entries remain disabled before then. Feed failures produce WAIT. Demo results are not live performance.
+This first implementation is BTC only and two spot venues, rather than the four assets and nine feeds visible in Alter. It omits options, derivatives, news, machine learning memory, and alternate-market pricing. The quote transport uses a read-only sequence-checked WebSocket with bounded REST fallback; server-side local observation still differs from execution latency. No guarantee exists that a quote received is still available; a 250ms observation may be missing. The simplified probability is uncalibrated, uses proxy volatility, ignores drift and non-normal tails, and does not establish an edge. The final-minute probability uses the exchange-provided quarter-hour window average and verified count, rather than an unverified reconstructed index; new paper entries remain disabled before then. Feed failures produce WAIT. Demo results are not live performance.
 
 Thresholds, risk limit, and independent strategy filters are experimental choices, not recovered Alter settings. Fee calculations are simplified standard taker estimates using a discovered series multiplier when available and conservatively rounding per price level. Check actual fee schedules and market rules before interpreting P&L. The application never uses real funds.
 
