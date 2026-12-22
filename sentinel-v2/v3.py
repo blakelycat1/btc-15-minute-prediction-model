@@ -2,14 +2,14 @@
 Prespecified forecast horizons and actual settlement scoring.
 """
 from __future__ import annotations
-import csv,io,json,logging,math,threading,time,zipfile
+import csv,io,json,logging,math,os,threading,time,zipfile
 from collections import deque
 from statistics import median
-from engine import finite,normal_cdf
+from engine import fee_estimate,finite,normal_cdf
 from ledger import Ledger
 from fastfeeds import FastFeeds
 
-VERSION="3.0.0-prediction"
+VERSION="3.0.1-prediction"  # data integrity only; model identical to 3.0.0
 MODE="live-v3"
 HORIZONS=(840,720,540,360,180,60,45,15)
 
@@ -58,6 +58,25 @@ def implied_market(book):
     lo=1-n[0][0];hi=y[0][0]
     if not 0<=lo<=hi<=1:return None
     return (hi+lo)/2
+
+def quotes(book,multiplier=1.):
+    """Best executable asks, displayed size and estimated taker fee per contract.
+    Fee is averaged over 100 contracts so one-contract cent rounding does not dominate."""
+    out={}
+    for side in ("yes","no"):
+        levels=book.get(side) or []
+        if not levels:continue
+        ask,size=levels[0]
+        out[side]={"ask":ask,"size":size,"fee":round(fee_estimate(ask,100,multiplier)/100,6)}
+    return out or None
+
+def on_persistent_disk(path):
+    """True only when the path sits on a mounted volume, not the container's own filesystem."""
+    p=os.path.realpath(path)
+    while p!=os.path.dirname(p):
+        if os.path.ismount(p):return True
+        p=os.path.dirname(p)
+    return False
 
 def model(s,fast,official_ticks):
     now=s["now"];market=s["market"];slow=s.get("index")
@@ -130,6 +149,21 @@ class V3Ledger(Ledger):
         return {h:{"total":a["total"],"correct":a["correct"],"accuracy":a["correct"]/a["total"],
                    "brier":round(a["brier_sum"]/a["total"],6),"n":a["n"],
                    **{k:round(a[k+"_sum"]/a["n"],6) if a["n"] else None for k in ("v2","v3","market")}} for h,a in result.items()}
+    def component_scores(self):
+        """Brier per signal on one common subset: every signal and the market present.
+        Each market counts once: its checkpoints are averaged before averaging markets."""
+        names={"volatility_only":"volatility_only","momentum":"momentum","microstructure":"microstructure","ensemble":"ensemble"}
+        with self.lock,self.connect() as c:
+            rows=c.execute("SELECT ticker,detail,result FROM forecasts WHERE result IN ('yes','no')").fetchall()
+        by={}
+        for row in rows:
+            d=json.loads(row["detail"]);m=d.get("models") or {};y=float(row["result"]=="yes")
+            vals={k:m.get(v) for k,v in names.items()};vals["market"]=d.get("market")
+            if any(v is None for v in vals.values()):continue
+            by.setdefault(row["ticker"],[]).append({k:(v-y)**2 for k,v in vals.items()})
+        if not by:return {"markets":0,"brier":{}}
+        per=[{k:sum(e[k] for e in es)/len(es) for k in es[0]} for es in by.values()]
+        return {"markets":len(per),"brier":{k:round(sum(x[k] for x in per)/len(per),6) for k in per[0]}}
     def forecast_counts(self):
         with self.lock,self.connect() as c:
             row=c.execute("SELECT COUNT(*) AS total,COUNT(result) AS graded,COUNT(DISTINCT ticker) AS markets FROM forecasts").fetchone()
@@ -148,9 +182,10 @@ class V3Research:
         self.base=base;self.feed=base.feed;self.ledger=ledger;self.wake=self.feed.research_wake
         self.fast=FastFeeds(self.wake);self.stop=threading.Event();self.lock=threading.RLock();self.state={"version":VERSION,"status":"WARMING"}
         self.index_ticks=deque(maxlen=400);self.seen_forecasts=set()
-        self.session_start=time.time();self.scores={};self.counts={};self.recent=[];self.last_refresh=0.;self.last_hb=0.
+        self.session_start=time.time();self.scores={};self.components={"markets":0,"brier":{}};self.last_scored=None;self.durable=bool(os.getenv("SENTINEL_DATA_DIR")) and on_persistent_disk(os.path.dirname(str(ledger.path)) or ".");self.counts={};self.recent=[];self.last_refresh=0.;self.last_hb=0.
         self.processing=deque(maxlen=600)
     def start(self):
+        if not self.durable:logging.warning("V3 storage is NOT on a persistent disk: history is lost on every deploy or restart")
         self.fast.start()
         threading.Thread(target=self.run,daemon=True).start()
         threading.Thread(target=self.settle_loop,daemon=True).start()
@@ -160,7 +195,10 @@ class V3Research:
             return {**state,"healthy":False,"status":"STALE / WAIT","prediction":"WAIT","model":{}}
         return state
     def refresh(self):
-        self.scores=self.ledger.scoring();self.counts=self.ledger.forecast_counts();self.recent=self.ledger.recent_forecasts();self.last_refresh=time.monotonic()
+        # Scoring reads the whole history, so it runs less often than the counters.
+        if self.last_scored is None or time.monotonic()-self.last_scored>=15:
+            self.scores=self.ledger.scoring();self.components=self.ledger.component_scores();self.last_scored=time.monotonic()
+        self.counts=self.ledger.forecast_counts();self.recent=self.ledger.recent_forecasts();self.last_refresh=time.monotonic()
     def settle_loop(self):
         while not self.stop.is_set():
             try:
@@ -208,7 +246,8 @@ class V3Research:
                     paired=(baseline.get("market") or {}).get("ticker")==ticker and baseline.get("healthy") and abs(now-baseline.get("now",0))<=.5 and baseline.get("p_yes") is not None
                     self.seen_forecasts.add(key)
                     d={"v2":baseline["p_yes"] if paired else None,"v2_ts":baseline["now"] if paired else None,
-                       "v3":prob,"market":m["market_implied"] if book_ok else None,"models":m,
+                       "v3":prob,"market":m["market_implied"] if book_ok else None,
+                       "quotes":quotes(s["book"],s.get("fee_multiplier",1.)) if book_ok else None,"models":m,
                        "strike":market["strike"],"remaining":rem}
                     self.ledger.forecast(ticker,horizon,now,market["close"],d)
         self.seen_forecasts={k for k in self.seen_forecasts if k[0]==ticker}
@@ -221,7 +260,7 @@ class V3Research:
              "brti_vol_ready":m.get("sigma_second") is not None,"index_samples":len(self.index_ticks),"book_transport":s.get("book_transport"),
              "venues":fast["venues"],"tape_healthy":fast["tape_healthy"],"fast_errors":{k:v for k,v in fast["errors"].items() if v},
              "model":m if healthy else {**m,"ensemble":None,"expected_settlement":None},"prediction":("YES" if prob>.5 else "NO" if prob<.5 else "TIE") if healthy else "WAIT",
-             "counts":self.counts,"score_by_horizon":self.scores,
+             "counts":self.counts,"score_by_horizon":self.scores,"component_scores":self.components,"durable_storage":self.durable,
              "compute_p95_ms":round(proc[min(len(proc)-1,int(.95*len(proc)))],2) if proc else None,
              "recent_forecasts":self.recent[:12]}
         with self.lock:self.state=out

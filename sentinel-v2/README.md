@@ -18,7 +18,7 @@ pip install -r requirements.txt
 python -m unittest discover -s tests -v
 python app.py --mode live --host 0.0.0.0
 ```
-The service uses Render's assigned PORT. Leave existing key configuration private: KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PATH=/etc/secrets/kalshi.key. Do not commit any key or expose credentials. SENTINEL_DATA_DIR optionally points to durable storage; ephemeral service storage may reset on deployment. Only authenticated index and read-only market-data endpoints are used. The dashboard supports optional SENTINEL_DASHBOARD_PASSWORD. Demo mode is clearly synthetic; it cannot create or grade live V3 forecasts.
+The service uses Render's assigned PORT. Leave existing key configuration private: KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PATH=/etc/secrets/kalshi.key. Do not commit any key or expose credentials. SENTINEL_DATA_DIR must point inside a mounted persistent disk (e.g. /var/data); otherwise all history is lost on every deploy. The dashboard warns when storage is not persistent. Only authenticated index and read-only market-data endpoints are used. The dashboard supports optional SENTINEL_DASHBOARD_PASSWORD. Demo mode is clearly synthetic; it cannot create or grade live V3 forecasts.
 
 ## Data and audit
 

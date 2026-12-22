@@ -107,6 +107,9 @@ def estimate_fill(asks, probability, budget, *, ceiling=.70, min_edge=.05, multi
     return {"quantity":count,"price":spent/count,"cost":round(spent,6),
             "fee":round(fees,2),"edge":probability-(spent+fees)/count}
 
+# The exchange publishes a completed candle a moment after the minute turns.
+CANDLE_PUBLISH_GRACE = 15
+
 @dataclass(frozen=True)
 class Bar:
     minute: int
@@ -120,6 +123,10 @@ def features(bars: Iterable[Bar], price: float, now: float, tape: list[dict]):
     # Only complete minute candles, exact contiguous history.
     ordered = sorted({b.minute:b for b in bars if b.minute < int(now//60)*60}.values(),key=lambda b:b.minute)
     end = int(now//60)*60-60
+    # Just after rollover, keep using the last complete window until the newest
+    # candle arrives. Bounded: a candle still missing after the grace is a real gap.
+    if ordered and ordered[-1].minute == end-60 and now-(end+60) < CANDLE_PUBLISH_GRACE:
+        end -= 60
     contiguous=[]
     for b in reversed(ordered):
         if b.minute != end -60*len(contiguous):

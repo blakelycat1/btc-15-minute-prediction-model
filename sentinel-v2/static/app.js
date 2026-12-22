@@ -51,6 +51,10 @@ function render(s){
   set('history',(f.history||0)+' / 180');chart(s);
   $('returns').innerHTML=[1,5,15,60].map(n=>{let x=f['return_'+n+'m'];return '<div><small>'+n+' MIN</small><b class="'+color(x)+'">'+(x==null?'—':(x>0?'+':'')+x.toFixed(3)+'%')+'</b></div>'}).join('');
   let c=v.counts||{};set('count',(c.total||0)+' forecasts · '+(c.graded||0)+' graded · '+(c.markets||0)+' distinct markets');set('v3Compute',v.compute_p95_ms==null?'Compute timing —':'Compute p95 '+v.compute_p95_ms+' ms (not network latency)');
+  let cs=v.component_scores||{},cb=cs.brier||{},b4=x=>x==null?'—':x.toFixed(4);
+  set('componentCount',(cs.markets||0)+' markets scored');
+  $('components').innerHTML=cells([['MARKET (BENCHMARK)',b4(cb.market)],['ENSEMBLE',b4(cb.ensemble)],['VOLATILITY ONLY',b4(cb.volatility_only)],['MOMENTUM',b4(cb.momentum)],['MICROSTRUCTURE',b4(cb.microstructure)]]);
+  set('storage',v.durable_storage==null?'Storage —':v.durable_storage?'Permanent storage on':'WARNING: history is lost on restart');$('storage').className=v.durable_storage===false?'down':'';
   renderTable('v3Scores',[840,720,540,360,180,60,45,15].map(h=>{let x=v.score_by_horizon?.[h]||{};return '<tr><td>'+duration(h)+'</td><td>'+(x.total||0)+'</td><td>'+(x.correct||0)+'</td><td>'+pct(x.accuracy)+'</td><td>'+esc(x.brier)+'</td><td>'+(x.n||0)+'</td><td>'+esc(x.v2)+'</td><td>'+esc(x.v3)+'</td><td>'+esc(x.market)+'</td></tr>'}),9);
   renderTable('forecasts',(v.recent_forecasts||[]).map(r=>{let d={};try{d=JSON.parse(r.detail)}catch{}let pred=d.v3>.5?'YES':d.v3<.5?'NO':'TIE',actual=r.result?.toUpperCase(),good=pred===actual;return '<tr><td>'+esc(r.ticker)+'</td><td>'+duration(r.horizon)+'</td><td>'+pct(d.v3)+'</td><td>'+esc(pred)+'</td><td>'+esc(actual||'PENDING')+'</td><td class="'+(actual?(good?'up':'down'):'muted')+'">'+(actual?(good?'CORRECT':'INCORRECT'):'Awaiting result')+'</td></tr>'}),6);
   $('feedMetrics').innerHTML=cells([['INDEX SOURCE',v.index_transport||s.source],['5Hz AGE',v.fast_age==null?'—':v.fast_age.toFixed(2)+' s'],['OFFICIAL TICKS',v.index_samples],['STREAMING TAPE',v.tape_healthy?'Ready':'Warming / optional']]);

@@ -38,6 +38,12 @@ class EngineTests(unittest.TestCase):
         self.assertIsNone(estimate_fill([(.60,100)],.63,10))
         self.assertIsNone(estimate_fill([(.60,100)],.9,0))
         self.assertEqual(estimate_fill([(.4,2)],.9,10)["quantity"],2)
+    def test_minute_rollover_keeps_last_complete_window(self):
+        now=1800000000
+        bars=[Bar(now-60*i,100,101,99,100+i%3,1) for i in range(240,1,-1)]  # newest candle not published yet
+        for lag in (0,1,14):self.assertEqual(features(bars,102,now+lag,[])["history"],180)
+        self.assertEqual(features(bars,102,now+16,[])["history"],0)
+        self.assertEqual(features(bars[:-1],102,now+1,[])["history"],0)
     def test_contiguous_history(self):
         now=180*60+1
         bars=[Bar(i*60,100,101,99,100+i*.01,3) for i in range(180)]
