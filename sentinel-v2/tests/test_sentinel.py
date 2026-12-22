@@ -97,6 +97,11 @@ class EngineTests(unittest.TestCase):
             signature=base64.b64decode(headers[2].split(": ",1)[1]);message=b"123GET/trade-api/ws/v2"
             if isinstance(key,ed25519.Ed25519PrivateKey): key.public_key().verify(signature,message)
             else: key.public_key().verify(signature,message,padding.PSS(mgf=padding.MGF1(hashes.SHA256()),salt_length=padding.PSS.DIGEST_LENGTH),hashes.SHA256())
+            path="/trade-api/v2/markets/KXBTC15M-TEST/orderbook"
+            signature=base64.b64decode(index_auth_headers("test-key-id",pem,123,path)[2].split(": ",1)[1]);message=("123GET"+path).encode()
+            if isinstance(key,ed25519.Ed25519PrivateKey): key.public_key().verify(signature,message)
+            else: key.public_key().verify(signature,message,padding.PSS(mgf=padding.MGF1(hashes.SHA256()),salt_length=padding.PSS.DIGEST_LENGTH),hashes.SHA256())
+            with self.assertRaises(ValueError): index_auth_headers("test-key-id",pem,123,"/trade-api/v2/portfolio/orders")
 
 class LedgerTests(unittest.TestCase):
     def setUp(self):
