@@ -31,34 +31,32 @@ function chart(s){
   if(strike!=null){ctx.setLineDash([5,4]);ctx.strokeStyle='#ffc47c';ctx.beginPath();ctx.moveTo(pad.l,y(strike));ctx.lineTo(W-pad.r,y(strike));ctx.stroke();ctx.setLineDash([]);ctx.fillStyle='#ffc47c';ctx.fillText('STRIKE',W-pad.r+6,y(strike)+12)}
   ctx.fillStyle='#8ea3af';for(let i=0;i<3;i++){const k=Math.round((pts.length-1)*i/2);ctx.textAlign=i===0?'left':i===2?'right':'center';ctx.fillText(new Date(pts[k][0]*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),x(k),H-7)}
 }
+function cells(items){return items.map(([k,v])=>'<div><small>'+esc(k)+'</small><b>'+esc(v)+'</b></div>').join('')}
+function duration(n){return Math.floor(n/60)+':'+String(n%60).padStart(2,'0')}
 function render(s){
-  last=s;const demo=s.mode==='demo',f=s.features||{},combined=s.reports?.combined||{},account=s.accounts?.combined||{}, market=s.market;
-  set('mode',demo?'SYNTHETIC DEMO':'LIVE DATA RESEARCH');set('status',s.healthy?'● FEEDS READY':'● WAIT');$('status').className='led'+(s.healthy?' good':'');
-  set('source',demo?'Accelerated synthetic scenario · not live market data':(s.source||'No model price')+' · official Kalshi outcomes only');
-  $('notice').innerHTML=demo?'<b>SYNTHETIC DEMO:</b> simulated data runs at 30× speed. Demo trades and results have no predictive meaning.':'<b>PAPER ONLY:</b> no real orders are possible. '+esc(s.source||'Feed warming')+' · '+esc(s.fee_note||'Fee verification pending')+' · Book: '+esc(s.book_transport||'warming')+'.';
-  const rem=Math.max(0,Math.floor(s.remaining||0));set('countdown',market?String(Math.floor(rem/60)).padStart(2,'0')+':'+String(rem%60).padStart(2,'0'):'—:—');
-  $('progress').style.width=Math.min(100,rem/9)+'%';set('marketTicker',market?.ticker||'No active contract');
-  set('priceLabel',demo?'SYNTHETIC PRICE':'OFFICIAL BRTI');set('price',usd(demo?s.price:s.index));
-  set('spotChange',demo?'Synthetic reference':s.index_rolling?'60s index avg '+usd(s.index_rolling.value)+' ('+s.index_rolling.count+'/60 ticks)':'60s index average —');
-  set('strike',usd(market?.strike));set('distance',market&&s.model_price?'Distance '+((s.model_price/market.strike-1)*10000).toFixed(1)+' bps':'Distance —');
-  set('prob',pct(s.p_yes));set('flip','Flip risk '+pct(s.flip_risk));set('pnl',signed(account.pnl));$('pnl').className=color(account.pnl);
-  set('tradeStat',(account.closed||0)+' settled · '+pct(account.win_rate)+' profitable');
+  last=s;const v=s.v3||{},m=v.model||{},demo=s.mode==='demo',f=s.features||{},market=s.market;
+  const healthy=demo?Boolean(s.healthy&&s.p_yes!=null):Boolean(v.healthy&&v.ticker===market?.ticker);
+  const p=healthy?(demo?s.p_yes:m.ensemble):null;
+  const direction=p==null?'WAIT':p>.5?'YES':p<.5?'NO':'TIE';
+  set('mode',demo?'SYNTHETIC DEMO':'LIVE DATA');set('status',healthy?'● PREDICTING':'● WAIT');$('status').className='led'+(healthy?' good':'');
+  set('source',demo?'Synthetic demonstration — not real market data':(v.index_transport||s.source||'Waiting for data')+' · actual Kalshi settlement outcomes');
+  $('notice').innerHTML=demo?'<b>SYNTHETIC DEMO:</b> values are illustrative and not scored as live forecasts.':'<b>PREDICTION ONLY:</b> no simulated or real orders. Model accuracy is not yet established.';
+  const rem=Math.max(0,Math.floor(s.remaining||0));set('countdown',market?duration(rem):'—:—');$('progress').style.width=Math.min(100,rem/9)+'%';set('marketTicker',market?.ticker||'No active contract');
+  set('priceLabel',demo?'SYNTHETIC PRICE':'OFFICIAL BRTI');let price=demo?s.price:m.current??s.index;set('price',usd(price));set('spotChange',s.index_rolling?'60s avg '+usd(s.index_rolling.value)+' ('+s.index_rolling.count+'/60)':'60s index average —');
+  set('strike',usd(market?.strike));set('distance',market&&price?'Distance '+usd(price-market.strike):'Distance —');
+  set('expected',healthy&&!demo?usd(m.expected_settlement):'—');set('decision',direction);$('decision').className=direction==='YES'?'up':direction==='NO'?'down':'muted';set('confidence',p==null?'Waiting for valid inputs':'Confidence '+pct(Math.max(p,1-p)));
+  set('yes',pct(p));set('no',pct(p==null?null:1-p));$('probbar').style.width=((p??.5)*100)+'%';
+  $('v3Metrics').innerHTML=cells([['VOLATILITY ONLY',healthy?pct(m.volatility_only):'—'],['MOMENTUM',healthy?pct(m.momentum):'—'],['MICROSTRUCTURE',healthy?pct(m.microstructure):'—'],['MODEL STATUS',v.status||'Warming']]);
+  set('comparison','Market midpoint '+pct(healthy?m.market_implied:null)+' · V2.2 reference '+pct(s.healthy?s.p_yes:null));
   set('history',(f.history||0)+' / 180');chart(s);
-  $('returns').innerHTML=[1,5,15,60].map(n=>{let v=f['return_'+n+'m'];return '<div><small>'+n+' MIN</small><b class="'+color(v)+'">'+(v==null?'—':(v>0?'+':'')+v.toFixed(3)+'%')+'</b></div>'}).join('');
-  set('decision',combined.signal||'WAIT');$('decision').className='pill '+(combined.signal==='YES'?'yes':combined.signal==='NO'?'no':'');
-  set('yes',cents(s.book?.yes?.[0]?.[0]));set('no',cents(s.book?.no?.[0]?.[0]));
-  const checks=['History','BTC trend','Market structure','Sweep / follow-through','Taker pressure','Volume','Contract price','Net edge'];
-  $('checks').innerHTML=checks.map(k=>'<div class="check"><span>'+esc(k)+'</span><i class="'+(combined.checks?.[k]?'pass':'')+'">'+(combined.checks?.[k]?'PASS':'WAIT')+'</i></div>').join('');
-  set('side',combined.side?.toUpperCase()||'—');set('edge',combined.edge==null?'—':(combined.edge*100).toFixed(2)+' pp');
-  set('tape',(f.tape_count||0)+' PRINTS');set('buy',usd(f.buy_notional));set('sell',usd(f.sell_notional));set('share',pct(f.taker_buy));set('volume',f.volume_ratio==null?'—':f.volume_ratio.toFixed(2)+'×');
-  $('flowbar').style.width=((f.taker_buy??.5)*100)+'%';
-  $('feeds').innerHTML=['coinbase','kraken'].map(k=>{const v=s.venue?.[k];return '<div class="feed"><b>'+esc(demo?k+' (synthetic)':k)+'</b><span>'+usd(v?.price)+'</span><span class="'+(v&&v.age<12?'up':'down')+'">'+(v?v.age.toFixed(1)+'s old':'offline')+'</span></div>'}).join('')+Object.entries(s.errors||{}).filter(([k,v])=>v).map(([k,v])=>'<div class="feed"><b>'+esc(k)+'</b><span class="down">'+esc(v)+'</span></div>').join('');
-  $('structure').innerHTML=[['SUPPORT',usd(f.support)],['RESISTANCE',usd(f.resistance)],['TREND',f.trend],['BREAKOUT',f.breakout],['LIQUIDITY SWEEP',f.sweep],['VOLATILITY / √MIN',usd(f.sigma_min)]].map(([k,v])=>'<div><small>'+esc(k)+'</small><b>'+esc(typeof v==='string'?v.toUpperCase():v)+'</b></div>').join('');
-  renderTable('strategies',Object.entries(s.accounts||{}).map(([k,a])=>'<tr><td><b>'+esc(label(s,k))+'</b></td><td>'+esc(s.reports?.[k]?.signal||'WAIT')+'</td><td>'+a.closed+' / '+a.open+'</td><td>'+pct(a.win_rate)+'</td><td class="'+color(a.pnl)+'">'+signed(a.pnl)+'</td><td>'+usd(a.drawdown)+'</td><td>'+(a.brier==null?'—':a.brier.toFixed(3))+'</td></tr>'),7);
-  renderTable('trades',(s.trades||[]).map(t=>'<tr><td>'+esc(label(s,t.strategy))+'</td><td class="'+(t.side==='yes'?'up':'down')+'">'+esc(t.side.toUpperCase())+'</td><td>'+cents(t.price)+' × '+t.quantity+'</td><td>'+esc(t.result?.toUpperCase()||'PENDING')+'</td><td class="'+color(t.pnl)+'">'+signed(t.pnl)+'</td></tr>'),5);
-  renderTable('probes',(s.probes||[]).map(p=>'<tr><td>'+esc(label(s,p.strategy))+'</td><td>'+p.target_ms+' ms</td><td>'+cents(p.ask)+'</td><td>'+esc(p.depth)+'</td><td>'+esc(p.status)+'</td></tr>'),5);
-  $('events').innerHTML=(s.events||[]).slice(0,12).map(e=>{let d={};try{d=JSON.parse(e.detail)}catch{}return '<div class="event"><span>'+new Date(e.ts*1000).toLocaleTimeString()+'</span><b>'+esc(label(s,e.strategy))+'</b><span class="'+(e.event==='PAPER_FILL'?'up':'muted')+'">'+esc(e.event)+'</span><span class="detail">'+esc(d.reason||d.result||d.source||e.ticker)+'</span></div>'}).join('')||'<p>No decisions recorded.</p>';
+  $('returns').innerHTML=[1,5,15,60].map(n=>{let x=f['return_'+n+'m'];return '<div><small>'+n+' MIN</small><b class="'+color(x)+'">'+(x==null?'—':(x>0?'+':'')+x.toFixed(3)+'%')+'</b></div>'}).join('');
+  let c=v.counts||{};set('count',(c.total||0)+' forecasts · '+(c.graded||0)+' graded · '+(c.markets||0)+' distinct markets');set('v3Compute',v.compute_p95_ms==null?'Compute timing —':'Compute p95 '+v.compute_p95_ms+' ms (not network latency)');
+  renderTable('v3Scores',[840,720,540,360,180,60,45,15].map(h=>{let x=v.score_by_horizon?.[h]||{};return '<tr><td>'+duration(h)+'</td><td>'+(x.total||0)+'</td><td>'+(x.correct||0)+'</td><td>'+pct(x.accuracy)+'</td><td>'+esc(x.brier)+'</td><td>'+(x.n||0)+'</td><td>'+esc(x.v2)+'</td><td>'+esc(x.v3)+'</td><td>'+esc(x.market)+'</td></tr>'}),9);
+  renderTable('forecasts',(v.recent_forecasts||[]).map(r=>{let d={};try{d=JSON.parse(r.detail)}catch{}let pred=d.v3>.5?'YES':d.v3<.5?'NO':'TIE',actual=r.result?.toUpperCase(),good=pred===actual;return '<tr><td>'+esc(r.ticker)+'</td><td>'+duration(r.horizon)+'</td><td>'+pct(d.v3)+'</td><td>'+esc(pred)+'</td><td>'+esc(actual||'PENDING')+'</td><td class="'+(actual?(good?'up':'down'):'muted')+'">'+(actual?(good?'CORRECT':'INCORRECT'):'Awaiting result')+'</td></tr>'}),6);
+  $('feedMetrics').innerHTML=cells([['INDEX SOURCE',v.index_transport||s.source],['5Hz AGE',v.fast_age==null?'—':v.fast_age.toFixed(2)+' s'],['OFFICIAL TICKS',v.index_samples],['STREAMING TAPE',v.tape_healthy?'Ready':'Warming / optional']]);
+  $('feeds').innerHTML=Object.entries(v.venues||{}).map(([k,x])=>'<div class="feed"><b>'+esc(k)+' WebSocket</b><span>'+usd(x.price)+'</span><span>'+esc(x.warming?'Warming':x.connected?'Connected':'Offline')+'</span></div>').join('')+Object.entries(v.fast_errors||{}).map(([k,x])=>'<div class="feed"><b>'+esc(k)+'</b><span class="down">'+esc(x)+'</span></div>').join('');
+  $('structure').innerHTML=cells([['BRTI VOL / √SEC',usd(m.sigma_second)],['FINAL-MINUTE TICKS',m.prefix_count==null?'—':m.prefix_count+'/60'],['FLOW FEATURE',m.flow_ready?'Ready':'Neutral fallback'],['BOOK',v.book_transport||'—']]);
   set('lastUpdate','Last updated '+new Date(s.updated_wall*1000).toLocaleTimeString());
 }
-async function sync(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error();render(await r.json())}catch{set('status','OFFLINE');$('status').className='led';set('decision','WAIT');$('decision').className='pill';set('lastUpdate','Disconnected — displayed values may be stale')}}
+async function sync(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error();render(await r.json())}catch{set('status','OFFLINE');$('status').className='led';set('decision','WAIT');set('yes','—');set('no','—');set('confidence','Disconnected');set('expected','—');set('lastUpdate','Disconnected — displayed values may be stale')}}
 sync();setInterval(sync,1000);window.addEventListener('resize',()=>{if(last)chart(last)});
