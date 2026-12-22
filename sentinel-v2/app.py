@@ -24,7 +24,7 @@ def telemetry_snapshot(state,session_start):
     trade_fields=("id","strategy","ticker","side","created","close_ts","settled","result","pnl","cost","fee","quantity","source")
     changes=[{k:t.get(k) for k in trade_fields} for t in state.get("trades",[])
              if max(t.get("created") or 0,t.get("settled") or 0)>=now-120]
-    return {"mode":state.get("mode"),"session_start":session_start,"now":now,
+    return {"mode":state.get("mode"),"prediction_only":True,"session_start":session_start,"now":now,
             "status":state.get("status"),"healthy":bool(state.get("healthy")),
             "source":state.get("source"),"official_index":state.get("index") is not None,
             "brti":state.get("index"),"index_age":state.get("index_age"),"index_rolling":state.get("index_rolling"),
@@ -41,6 +41,7 @@ def telemetry_snapshot(state,session_start):
 class Research:
     def __init__(self,feed,ledger,mode,risk=10):
         self.feed=feed;self.ledger=ledger; self.mode=mode; self.risk=risk
+        self.prediction_only=True
         self.lock=threading.RLock(); self.state={"mode":mode,"status":"STARTING","version":VERSION}
         self.pending={}; self.last_events={}; self.last_settle=0
         self.cooldown={};self.stop=threading.Event();self.last_snapshot_key=None; self.sampled_ready=set(); self.decision_counts={k:{"signals":0,"fills":0,"rejections":{},"shadow_3pp_minutes":0} for k in STRATEGIES}
@@ -105,99 +106,11 @@ class Research:
                 for strategy,report in reports.items():
                     if any(x["shadow_3pp_eligible"] for x in report["sides"].values()):
                         self.decision_counts[strategy]["shadow_3pp_minutes"]+=1
-        # No observations are graded from spot or model predictions: only actual final market result.
-        for strategy,report in reports.items():
-            key=(strategy,ticker)
-            if ticker is None: continue
-            if self.ledger.exists(self.mode,strategy,ticker):
-                report["signal"]="RECORDED";continue
-            if report["eligible"] and key not in self.pending and time.monotonic()>self.cooldown.get(key,0):
-                # Require sufficient fresh tape and depth, then schedule a delayed observed-book fill.
-                self.pending[key]={"ts":now,"wall":time.monotonic(),"side":report["side"],
-                    "p":report["probability"],"ask":report["ask"],"captured":set(),"attempted":False,"source":s["source"]}
-                self.decision_counts[strategy]["signals"]+=1
-                self.ledger.audit(self.mode,now,ticker,strategy,"SIGNAL",{"report":report,"source":s["source"],
-                    "features":f,"market":market,"book_received":s["book_time"],"book_transport":s.get("book_transport")})
-            elif report["signal"]=="WAIT":
-                reason=("data not ready" if not healthy else "missing history" if f["history"]<180 else
-                        "no qualified signal")
-                if self.last_events.get(key)!=reason:
-                    self.last_events[key]=reason
-                    self.ledger.audit(self.mode,now,ticker,strategy,"WAIT",{"reason":reason,"report":report})
-        # Real REST probes may legitimately be missing. Never synthesize latency observations.
-        for key,pend in list(self.pending.items()):
-            strategy,pticker=key
-            elapsed=(time.monotonic()-pend["wall"])*1000
-            book_age=(s["book_time"]-pend["ts"])*1000
-            book_observed_after=s.get("book_observed_after",s["book_time"]-(s["book_rtt"] or 0))
-            same=pticker==ticker
-            source_same=s["source"]==pend["source"]
-            levels=s["book"].get(pend["side"],[]) if same else []
-            if self.mode=="demo":
-                # Demo time is accelerated: use captured wall delay for display, explicitly synthetic.
-                book_age=elapsed
-            for target in PROBES:
-                if target in pend["captured"]: continue
-                if (same and levels and source_same and 0<=now-s["book_time"]<3 and
-                    target<=book_age<=target+200 and (self.mode=="demo" or
-                    book_observed_after>=pend["ts"]+target/1000)):
-                    self.ledger.probe(self.mode,pticker,strategy,pend["ts"],target,s["book_time"],levels[0][0],levels[0][1],"synthetic" if self.mode=="demo" else "observed")
-                    pend["captured"].add(target)
-                elif elapsed>target+350 or not same:
-                    self.ledger.probe(self.mode,pticker,strategy,pend["ts"],target,None,None,None,"missing")
-                    pend["captured"].add(target)
-            # Wait for one genuinely post-signal book observed at least one second later.
-            if not pend["attempted"] and (elapsed>=1000 or not same):
-                fresh_delayed=(same and levels and healthy and source_same and 0<=now-s["book_time"]<3 and
-                    (self.mode=="demo" or book_observed_after>=pend["ts"]+1))
-                if fresh_delayed or elapsed>=3000 or not same:
-                    pend["attempted"]=True
-                    rep=reports.get(strategy,{})
-                    rejection=None
-                    side_report=rep.get("sides",{}).get(pend["side"],{})
-                    if not same: rejection="Market rolled over"
-                    elif not healthy: rejection="Feed became unhealthy"
-                    elif f["history"]<180: rejection="Completed candle history missing"
-                    elif not source_same: rejection="Index transport changed"
-                    elif remaining<=65: rejection="Entry window closed"
-                    elif not levels: rejection="No displayed depth for signal side"
-                    elif not fresh_delayed: rejection="No verified post-signal quote within 3 seconds"
-                    elif not side_report.get("eligible"):
-                        rejection="Signal no longer qualifies: "+", ".join(side_report.get("failed_gates") or ["Unknown"])
-                    elif not rep.get("eligible") or rep.get("side")!=pend["side"]:
-                        rejection="Preferred side changed"
-                    else:
-                        prob=min(pend["p"],rep["probability"])
-                        account=budget_by[strategy]
-                        budget=max(0,min(self.risk,account["equity"]*.02,account["available"]))
-                        fill=estimate_fill(levels,prob,budget,multiplier=s["fee_multiplier"])
-                        if fill and self.ledger.insert(self.mode,strategy,ticker,pend["side"],now,market["close"],fill,prob,s["source"]):
-                            self.decision_counts[strategy]["fills"]+=1
-                            self.ledger.audit(self.mode,now,ticker,strategy,"PAPER_FILL",{"fill":fill,
-                                "signal_ts":pend["ts"],"observed_book_ts":s["book_time"],"source":s["source"],
-                                "book_transport":s.get("book_transport"),"book_observed_after":book_observed_after})
-                        else: rejection="Depth, net edge at conservative probability, or virtual balance"
-                    if rejection:
-                        counts=self.decision_counts[strategy]["rejections"]
-                        counts[rejection]=counts.get(rejection,0)+1
-                        self.ledger.audit(self.mode,now,pticker,strategy,"NO_FILL",{
-                            "reason":rejection,"signal_side":pend["side"],"signal_p":pend["p"],"signal_ask":pend["ask"],
-                            "recheck":side_report,"book_transport":s.get("book_transport"),"book_received":s["book_time"],
-                            "book_observed_after":book_observed_after,"elapsed_ms":round(elapsed,1),
-                            "fresh_delayed":bool(fresh_delayed),"healthy":healthy,"history":f["history"],
-                            "remaining":remaining,"source":s["source"]})
-                    self.cooldown[key]=time.monotonic()+10
-            if pend["attempted"] and len(pend["captured"])==len(PROBES): self.pending.pop(key,None)
-        # Bound in-memory decision keys across long uptime.
-        for store in (self.cooldown,self.last_events):
-            for key in list(store):
-                if key[1]!=ticker: store.pop(key,None)
-        for strategy,report in reports.items():
-            if ticker and self.ledger.exists(self.mode,strategy,ticker): report["signal"]="RECORDED"
-            elif (strategy,ticker) in self.pending and not self.pending[(strategy,ticker)]["attempted"]: report["signal"]="CHECKING FILL"
+        # Prediction-only: do not schedule or execute simulated entries.
+        self.pending.clear()
         # One immutable snapshot, serving cached values only. No HTTP calls from the dashboard.
         state={"version":VERSION,"mode":self.mode,"now":now,"updated_wall":time.time(),
-               "status":"SCANNING" if healthy and f["history"]>=180 else "WARMING / WAIT",
+               "prediction_only":True,"status":"SCANNING" if healthy and f["history"]>=180 else "WARMING / WAIT",
                "healthy":healthy,"market":market,"remaining":max(0,remaining),"price":price,"model_price":model_price,
                "p_yes":p,"flip_risk":(1-p if model_price>=market["strike"] else p) if p is not None and market else None,
                "source":s["source"],"index":s["index"],"index_age":s.get("index_age"),
@@ -225,10 +138,10 @@ class Research:
             for table in ("trades","audit","probes"):
                 z.writestr(table+".csv",self.ledger.export(table,self.mode))
             z.writestr("metadata.json",json.dumps({"mode":self.mode,"version":VERSION,
-                "exported_at":time.time(),"warning":"Hypothetical outcomes; displayed book depth does not guarantee real fills."},indent=2))
+                "exported_at":time.time(),"warning":"Historical paper records only; prediction-only deployment does not create new fills."},indent=2))
         return result.getvalue()
 
-def make_handler(research):
+def make_handler(research,v3=None):
     class Handler(BaseHTTPRequestHandler):
         def send(self,data,mime,status=200,attachment=None):
             self.send_response(status)
@@ -248,11 +161,18 @@ def make_handler(research):
                     self.send_header("WWW-Authenticate",'Basic realm="Sentinel research"')
                     self.send_header("Content-Length","0");self.end_headers();return
             if path=="/api/state":
-                self.send(json.dumps(research.get(),allow_nan=False).encode(),"application/json")
+                state=research.get()
+                if v3 is not None:state["v3"]=v3.get()
+                self.send(json.dumps(state,allow_nan=False).encode(),"application/json")
             elif path=="/healthz":
                 self.send(b'{"paper_only":true,"server":"ok"}',"application/json")
             elif path=="/api/trades.csv":
                 self.send(research.ledger.export("trades",research.mode).encode(),"text/csv",attachment=f"sentinel-{research.mode}-trades.csv")
+            elif path=="/api/v3/trades.csv" and v3 is not None:
+                from v3 import MODE
+                self.send(v3.ledger.export("trades",MODE).encode(),"text/csv",attachment="sentinel-v3-paper-trades.csv")
+            elif path=="/api/v3/audit.zip" and v3 is not None:
+                self.send(v3.audit_zip(),"application/zip",attachment="sentinel-v3-forecast-audit.zip")
             elif path=="/api/audit.zip":
                 self.send(research.audit_zip(),"application/zip",attachment=f"sentinel-{research.mode}-audit.zip")
             elif path in ("/","/index.html","/app.js","/style.css"):
@@ -264,7 +184,7 @@ def make_handler(research):
     return Handler
 
 def main():
-    parser=argparse.ArgumentParser(description="Sentinel V2 research paper simulator")
+    parser=argparse.ArgumentParser(description="Sentinel prediction-only research service")
     parser.add_argument("--mode",choices=("demo","live"),default=os.getenv("SENTINEL_MODE","demo"))
     parser.add_argument("--port",type=int,default=int(os.getenv("PORT","8000")))
     parser.add_argument("--host",default=os.getenv("HOST","127.0.0.1"))
@@ -278,12 +198,18 @@ def main():
     db=args.db or (data_path/(f"{args.mode}-{int(time.time())}.sqlite3" if args.mode=="demo" else live_name))
     ledger=Ledger(db); feed=DemoFeeds() if args.mode=="demo" else LiveFeeds(ledger,require_brti=True)
     research=Research(feed,ledger,args.mode,args.risk);research.start()
-    server=ThreadingHTTPServer((args.host,args.port),make_handler(research))
-    print(f"Sentinel V2 — {args.mode.upper()} PAPER ONLY — http://{args.host}:{args.port}",flush=True)
+    v3=None
+    if args.mode=="live":
+        from v3 import V3Ledger,V3Research
+        v3=V3Research(research,V3Ledger(data_path/"live-v3-research.sqlite3"))
+        v3.start()
+    server=ThreadingHTTPServer((args.host,args.port),make_handler(research,v3))
+    print(f"Sentinel V3 — {args.mode.upper()} PREDICTION ONLY — http://{args.host}:{args.port}",flush=True)
     try: server.serve_forever()
     except KeyboardInterrupt: pass
     finally:
         research.stop.set()
+        if v3 is not None:v3.stop.set();v3.fast.stop.set()
         if hasattr(feed,"stop"): feed.stop.set()
         server.server_close()
 if __name__=="__main__": main()
