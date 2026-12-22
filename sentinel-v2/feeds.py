@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json, time, urllib.request, urllib.parse, datetime, threading, os, base64, re
 from collections import deque
+from decimal import Decimal, InvalidOperation
 from statistics import median
 from engine import Bar, asks_from_book, finite
 
@@ -103,6 +104,78 @@ def parse_market(m, now):
     return {"ticker":ticker,"strike":strike,"open":opening,"close":closing,
             "rule":m.get("rules_primary",""),"status":m.get("status"),"strike_type":m.get("strike_type")}
 
+class StreamBook:
+    """Single-market, sequence-checked public order book, never order execution.
+    Discard the whole book on a gap or malformed update; reconnect for a snapshot.
+    """
+    def __init__(self,ticker):
+        self.ticker=ticker; self.sid=None; self.seq=None; self.levels=None
+    @staticmethod
+    def number(v):
+        try:
+            d=Decimal(str(v))
+            if not d.is_finite(): raise ValueError("Non-finite price or size")
+            return d
+        except (InvalidOperation,TypeError): raise ValueError("Invalid price or size") from None
+    def apply(self,packet,received):
+        kind=packet.get("type")
+        if kind=="error": raise ValueError("Orderbook subscription rejected")
+        if kind not in ("orderbook_snapshot","orderbook_delta"): return None
+        m=packet["msg"]; seq=packet.get("seq"); sid=packet.get("sid")
+        if m.get("market_ticker")!=self.ticker or type(seq) is not int or type(sid) is not int:
+            raise ValueError("Unexpected book market or sequence")
+        if self.seq is not None and (sid!=self.sid or seq!=self.seq+1):
+            raise ValueError("Orderbook sequence gap")
+        # Require documented exchange send time for live post-signal verification.
+        sent=finite(packet.get("sending_ts_ms"))
+        if sent is None: raise ValueError("Missing book exchange timestamp")
+        observed=sent/1000
+        if kind=="orderbook_delta":
+            changed=finite(m.get("ts_ms"))
+            if changed is None: raise ValueError("Missing delta exchange timestamp")
+            observed=min(observed,changed/1000)
+        if not 0<=received-observed<2: raise ValueError("Stale or future book update")
+        if kind=="orderbook_snapshot":
+            new={}
+            for side in ("yes","no"):
+                levels=m.get(side+"_dollars_fp",[])
+                if not isinstance(levels,list): raise ValueError("Invalid book levels")
+                new[side]={}
+                for pair in levels:
+                    price,qty=map(self.number,pair)
+                    if not 0<price<1 or qty<0: raise ValueError("Invalid book level")
+                    if qty>0: new[side][price]=qty
+            self.levels=new
+        else:
+            if self.levels is None: raise ValueError("Delta before book snapshot")
+            side=m.get("side")
+            if side not in ("yes","no"): raise ValueError("Invalid book side")
+            price=self.number(m["price_dollars"]);delta=self.number(m["delta_fp"])
+            if not 0<price<1: raise ValueError("Invalid delta price")
+            qty=self.levels[side].get(price,Decimal(0))+delta
+            if qty<0: raise ValueError("Negative book size")
+            if qty: self.levels[side][price]=qty
+            else: self.levels[side].pop(price,None)
+        self.sid=sid; self.seq=seq
+        # Translate opposite bids into asks, conservatively round DOWN whole contracts.
+        book={side:sorted((float(1-p),int(q)) for p,q in self.levels[opp].items() if q>=1)[:10]
+              for side,opp in (("yes","no"),("no","yes"))}
+        # Multiple messages can describe one exchange action; crossed intermediate
+        # states are never eligible. Keep sequence intact and wait for next update.
+        if book["yes"] and book["no"] and book["yes"][0][0]+book["no"][0][0]<1-1e-9:
+            return {"book":{},"received":received,"observed_after":observed,"delay":received-observed}
+        return {"book":book,"received":received,"observed_after":observed,"delay":received-observed}
+
+def next_candle_delay(now,bars):
+    """Retry promptly for a missing completed minute; otherwise await rollover.
+    No partially formed or forward-filled candles.
+    """
+    latest=int(now//60)*60-60
+    timestamps={b.minute for b in bars}
+    if not all(latest-i*60 in timestamps for i in range(180)):
+        return 4.0
+    return max(.1,latest+120+1-now)
+
 class LiveFeeds:
     """Two public spot venues + authenticated BRTI when optional credentials are configured.
     Spot proxy is clearly separate from official settlement.
@@ -123,6 +196,7 @@ class LiveFeeds:
         self.book={}
         self.book_time=0
         self.book_rtt=None
+        self.stream_book=None
         self.index_latest=None
         self.last_market_check=0
         self.index_requested=bool(require_brti or os.getenv("KALSHI_API_KEY_ID") or os.getenv("KALSHI_PRIVATE_KEY_PATH"))
@@ -143,10 +217,12 @@ class LiveFeeds:
         return get_json(KALSHI,path,params,auth=dict(h.split(": ",1) for h in headers))
     def start(self):
         for name,fn,interval in (("coinbase",self.poll_coinbase,2),("kraken",self.poll_kraken,3),
-                                 ("candles",self.poll_bars,30),("kalshi",self.poll_market,10),
+                                 ("kalshi",self.poll_market,10),
                                  ("book",self.poll_book,.8),("fee",self.poll_fee,600)):
             threading.Thread(target=self.loop,args=(name,fn,interval),daemon=True).start()
+        threading.Thread(target=self.candle_loop,daemon=True).start()
         if self.index_configured:
+            threading.Thread(target=self.book_stream_loop,daemon=True).start()
             threading.Thread(target=self.index_loop,daemon=True).start()
             threading.Thread(target=self.index_rest_loop,daemon=True).start()
         elif self.index_requested:
@@ -213,6 +289,18 @@ class LiveFeeds:
         gap=self.kraken_cursor is None or len(trades)>=1000
         self.ingest("kraken",ts,now,gap)
         self.kraken_cursor=obj.get("last")
+    def candle_loop(self):
+        backoff=4.
+        while not self.stop.is_set():
+            try:
+                self.poll_bars()
+                self.set_error("candles",None)
+                with self.lock: delay=next_candle_delay(time.time(),self.bars)
+                backoff=4.
+            except Exception as e:
+                self.set_error("candles",e)
+                delay=backoff=min(30.,backoff*2)
+            self.stop.wait(delay)
     def poll_bars(self):
         end=int(time.time()//60)*60
         data=get_json(COINBASE,"/products/BTC-USD/candles",
@@ -230,11 +318,16 @@ class LiveFeeds:
         market=min(markets,key=lambda m:m["close"]) if markets else None
         with self.lock:
             if (market or {}).get("ticker")!=(self.market or {}).get("ticker"):
-                self.book={};self.book_time=0
+                self.book={};self.book_time=0;self.book_rtt=None;self.stream_book=None
             self.market=market
             self.last_market_check=time.time()
     def poll_book(self):
-        with self.lock: market=self.market.copy() if self.market else None
+        with self.lock:
+            market=self.market.copy() if self.market else None
+            stream=self.stream_book
+            # Leave a conservative REST fallback ready if the stream goes quiet.
+            if stream and stream["book"] and 0<=time.time()-stream["received"]<1.5:
+                return
         if not market: return
         started=time.time()
         raw=self.market_get("/markets/"+urllib.parse.quote(market["ticker"],safe="")+"/orderbook",{"depth":10})
@@ -243,6 +336,52 @@ class LiveFeeds:
         with self.lock:
             if self.market and self.market["ticker"]==market["ticker"]:
                 self.book=book;self.book_time=finished;self.book_rtt=finished-started
+    def book_stream_loop(self):
+        """Subscribe solely to public BTC market book updates; independent of BRTI.
+        Resynchronize via new snapshot on sequence gaps or market rollovers.
+        """
+        import websocket
+        delay=1.
+        while not self.stop.is_set():
+            with self.lock: market=self.market.copy() if self.market else None
+            if not market:
+                self.stop.wait(.5); continue
+            ticker=market["ticker"]
+            try:
+                with open(os.environ["KALSHI_PRIVATE_KEY_PATH"],"rb") as f:
+                    headers=index_auth_headers(os.environ["KALSHI_API_KEY_ID"],f.read(),int(time.time()*1000))
+                ws=websocket.create_connection("wss://external-api-ws.kalshi.com/trade-api/ws/v2",header=headers,timeout=5)
+                try:
+                    ws.settimeout(2)
+                    ws.send(json.dumps({"id":1,"cmd":"subscribe","params":{"channels":["orderbook_delta"],"market_ticker":ticker}}))
+                    tracker=StreamBook(ticker)
+                    last_packet=time.monotonic()
+                    while not self.stop.is_set():
+                        with self.lock:
+                            if not self.market or self.market["ticker"]!=ticker: break
+                        try: packet=json.loads(ws.recv())
+                        except websocket.WebSocketTimeoutException:
+                            if time.monotonic()-last_packet>12: raise ValueError("Orderbook stream timeout")
+                            continue
+                        last_packet=time.monotonic()
+                        book=tracker.apply(packet,time.time())
+                        if book is None: continue
+                        with self.lock:
+                            if self.market and self.market["ticker"]==ticker:
+                                self.stream_book=book
+                                self.errors["book_ws"]=None
+                        delay=1.
+                finally: ws.close()
+            except Exception as e:
+                status=getattr(e,"status_code",None)
+                self.set_error("book_ws","Read-only book stream: "+type(e).__name__+(f" HTTP {status}" if isinstance(status,int) else ""))
+                if status in (401,403):
+                    with self.lock: self.stream_book=None
+                    return
+                delay=min(30.,max(2.,delay*2))
+            finally:
+                with self.lock: self.stream_book=None
+            self.stop.wait(delay)
     def poll_fee(self):
         data=self.market_get("/series/"+SERIES)
         series=data.get("series",{})
@@ -324,8 +463,17 @@ class LiveFeeds:
             tape_ok=len(fresh)==2 and all(now>self.gaps_until[k] for k in ("coinbase","kraken"))
             if len(fresh)==2 and spot:
                 tape_ok=tape_ok and abs(fresh["kraken"]["price"]/spot-1)<.002
-            data_ok=(tape_ok and spot is not None and model_price is not None and not any(self.errors.get(k) for k in ("coinbase","kraken","candles","kalshi","book"))
-                     and now-self.last_market_check<25 and now-self.book_time<3 and (self.book_rtt or 0)<2)
+            stream=self.stream_book
+            use_stream=bool(stream and 0<=now-stream["received"]<3
+                            and 0<=now-stream["observed_after"]<3)
+            book=stream["book"] if use_stream else self.book
+            book_time=stream["received"] if use_stream else self.book_time
+            book_observed_after=stream["observed_after"] if use_stream else self.book_time-(self.book_rtt or 0)
+            book_transport="WS" if use_stream else "REST"
+            book_ok=bool(book and 0<=now-book_time<3 and 0<=now-book_observed_after<3 and
+                         (use_stream or (not self.errors.get("book") and (self.book_rtt or 0)<2)))
+            data_ok=(tape_ok and spot is not None and model_price is not None and not any(self.errors.get(k) for k in ("coinbase","kraken","candles","kalshi"))
+                     and now-self.last_market_check<25 and book_ok)
             if self.index_requested and not index: data_ok=False
             market=self.market.copy() if self.market else None
             final=None
@@ -335,8 +483,10 @@ class LiveFeeds:
                 start=market["close"]-60
                 if q and abs(q["start_ms"]/1000-start)<.001 and q["count"]==int(recent["timestamp"])-int(start):
                     final=q
-            return {"now":now,"market":market,"book":{k:list(v) for k,v in self.book.items()},
-                    "book_time":self.book_time,"book_rtt":self.book_rtt,"model_price":model_price,"spot":spot,
+            return {"now":now,"market":market,"book":{k:list(v) for k,v in book.items()},
+                    "book_time":book_time,"book_rtt":None if use_stream else self.book_rtt,
+                    "book_transport":book_transport,"book_observed_after":book_observed_after,
+                    "model_price":model_price,"spot":spot,
                     "source":source,"healthy":data_ok,"bars":list(self.bars),"tape":list(self.tape),
                     "venue":venue,"errors":dict(self.errors),"index":index,"index_age":now-recent["timestamp"] if recent else None,
                     "index_rolling":recent["rolling"] if recent else None,"known_final":None,"known_window":final,
