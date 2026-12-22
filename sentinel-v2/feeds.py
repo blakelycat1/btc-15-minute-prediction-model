@@ -184,6 +184,7 @@ class LiveFeeds:
         self.ledger=ledger
         self.lock=threading.RLock()
         self.stop=threading.Event()
+        self.research_wake=threading.Event()  # independent V3 coalesced wakeups
         self.bars=ledger.load_bars()
         self.tape=deque(maxlen=60000)
         self.seen={"coinbase":{},"kraken":{}}
@@ -370,6 +371,7 @@ class LiveFeeds:
                             if self.market and self.market["ticker"]==ticker:
                                 self.stream_book=book
                                 self.errors["book_ws"]=None
+                                self.research_wake.set()
                         delay=1.
                 finally: ws.close()
             except Exception as e:
@@ -415,6 +417,7 @@ class LiveFeeds:
                             if self.index_latest and tick["timestamp"]<=self.index_latest["timestamp"]: continue
                             self.index_latest=tick
                             self.errors["index_ws"]=None
+                            self.research_wake.set()
                 finally: ws.close()
             except Exception as e:
                 # Do not expose configuration paths or credentials to HTTP clients.
@@ -441,6 +444,7 @@ class LiveFeeds:
                 with self.lock:
                     if not self.index_latest or tick["timestamp"]>self.index_latest["timestamp"]:
                         self.index_latest=tick
+                        self.research_wake.set()
                     self.errors["index_rest"]=None
                 delay=2.
             except Exception as e:
@@ -449,7 +453,7 @@ class LiveFeeds:
                 if status in (401,403): return # explicit entitlement/auth denial
                 delay=min(60,max(8,delay*2))
             self.stop.wait(delay)
-    def snapshot(self):
+    def snapshot(self,include_tape=True):
         now=time.time()
         with self.lock:
             venue={k:dict(v,age=round(now-v["ts"],2)) for k,v in self.venue.items()}
@@ -487,8 +491,9 @@ class LiveFeeds:
                     "book_time":book_time,"book_rtt":None if use_stream else self.book_rtt,
                     "book_transport":book_transport,"book_observed_after":book_observed_after,
                     "model_price":model_price,"spot":spot,
-                    "source":source,"healthy":data_ok,"bars":list(self.bars),"tape":list(self.tape),
-                    "venue":venue,"errors":dict(self.errors),"index":index,"index_age":now-recent["timestamp"] if recent else None,
+                    "source":source,"healthy":data_ok,"book_healthy":book_ok,"market_check_age":now-self.last_market_check,
+                    "bars":list(self.bars) if include_tape else [],"tape":list(self.tape) if include_tape else [],
+                    "venue":venue,"errors":dict(self.errors),"index":index,"index_timestamp":recent["timestamp"] if recent else None,"index_age":now-recent["timestamp"] if recent else None,
                     "index_rolling":recent["rolling"] if recent else None,"known_final":None,"known_window":final,
                     "fee_multiplier":self.fee_multiplier,"fee_note":self.fee_note,
                     "tape_ok":tape_ok}
