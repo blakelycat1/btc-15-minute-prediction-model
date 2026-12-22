@@ -38,7 +38,8 @@ function render(s){
   $('notice').innerHTML=demo?'<b>SYNTHETIC DEMO:</b> simulated data runs at 30× speed. Demo trades and results have no predictive meaning.':'<b>PAPER ONLY:</b> no real orders are possible. '+esc(s.source||'Feed warming')+' · '+esc(s.fee_note||'Fee verification pending')+'.';
   const rem=Math.max(0,Math.floor(s.remaining||0));set('countdown',market?String(Math.floor(rem/60)).padStart(2,'0')+':'+String(rem%60).padStart(2,'0'):'—:—');
   $('progress').style.width=Math.min(100,rem/9)+'%';set('marketTicker',market?.ticker||'No active contract');
-  set('price',usd(s.price));set('spotChange',f.return_5m==null?'Coinbase reference':'5m '+(f.return_5m>0?'+':'')+f.return_5m.toFixed(3)+'%');
+  set('priceLabel',demo?'SYNTHETIC PRICE':'OFFICIAL BRTI');set('price',usd(demo?s.price:s.index));
+  set('spotChange',demo?'Synthetic reference':s.index_rolling?'60s index avg '+usd(s.index_rolling.value)+' ('+s.index_rolling.count+'/60 ticks)':'60s index average —');
   set('strike',usd(market?.strike));set('distance',market&&s.model_price?'Distance '+((s.model_price/market.strike-1)*10000).toFixed(1)+' bps':'Distance —');
   set('prob',pct(s.p_yes));set('flip','Flip risk '+pct(s.flip_risk));set('pnl',signed(account.pnl));$('pnl').className=color(account.pnl);
   set('tradeStat',(account.closed||0)+' settled · '+pct(account.win_rate)+' profitable');
