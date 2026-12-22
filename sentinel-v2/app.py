@@ -13,6 +13,27 @@ from demo import DemoFeeds
 BASE=Path(__file__).resolve().parent
 POLL=.2
 PROBES=(250,500,1000,3000,5000)
+HEARTBEAT_SECONDS=30
+
+def telemetry_snapshot(state,session_start):
+    """Compact, mode-tagged, read-only evidence for remote forward-test reports."""
+    market=state.get("market") or {}
+    now=state.get("now") or 0
+    accounts=state.get("accounts",{})
+    fields=("closed","wins","open","pnl","locked")
+    trade_fields=("id","strategy","ticker","side","created","close_ts","settled","result","pnl","cost","fee","quantity","source")
+    changes=[{k:t.get(k) for k in trade_fields} for t in state.get("trades",[])
+             if max(t.get("created") or 0,t.get("settled") or 0)>=now-120]
+    return {"mode":state.get("mode"),"session_start":session_start,"now":now,
+            "status":state.get("status"),"healthy":bool(state.get("healthy")),
+            "source":state.get("source"),"official_index":state.get("index") is not None,
+            "ticker":market.get("ticker"),"strike":market.get("strike"),"spot":state.get("price"),
+            "history":state.get("features",{}).get("history"),"book_age":state.get("book_age"),
+            "venue_ages":{k:v.get("age") for k,v in state.get("venue",{}).items()},
+            "feed_errors":{k:str(v)[:150] for k,v in state.get("errors",{}).items() if v},
+            "research_error":bool(state.get("error")),
+            "accounts":{k:{f:v.get(f) for f in fields} for k,v in accounts.items()},
+            "recent_trade_changes":changes}
 
 class Research:
     def __init__(self,feed,ledger,mode,risk=10):
@@ -20,6 +41,7 @@ class Research:
         self.lock=threading.RLock(); self.state={"mode":mode,"status":"STARTING","version":VERSION}
         self.pending={}; self.last_events={}; self.last_settle=0
         self.cooldown={};self.stop=threading.Event();self.last_snapshot_key=None
+        self.session_start=time.time();self.last_heartbeat=0.
     def start(self):
         self.feed.start()
         threading.Thread(target=self.run,daemon=True).start()
@@ -32,6 +54,13 @@ class Research:
                 with self.lock:
                     self.state={**self.state,"status":"DATA ERROR","error":type(e).__name__+": "+str(e)[:150],
                                 "healthy":False,"reports":{},"updated_wall":time.time()}
+            if time.monotonic()-self.last_heartbeat>=HEARTBEAT_SECONDS:
+                self.last_heartbeat=time.monotonic()
+                try:
+                    logging.info("SENTINEL_V2_HEARTBEAT %s",json.dumps(
+                        telemetry_snapshot(self.get(),self.session_start),separators=(",",":"),allow_nan=False))
+                except Exception:
+                    logging.exception("Heartbeat unavailable")
             self.stop.wait(POLL)
     def settlement_loop(self):
         while not self.stop.is_set():
