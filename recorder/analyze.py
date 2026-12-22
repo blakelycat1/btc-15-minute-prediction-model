@@ -7,7 +7,7 @@ cdf = np.vectorize(lambda x: .5 * (1 + erf(x / sqrt(2))))
 STEP = .2; LAGS = np.arange(0, 51)                      # 0 to 10 seconds
 def load(folder):
     n = lambda R, k: np.array([float(r[k]) if r[k] not in ("", None) else np.nan for r in R]); parts = []
-    for f in sorted(glob.glob(folder + "/ticks_*.csv.gz")):      # one hour at a time keeps memory small
+    for f in sorted(glob.glob(folder + "/ticks2_*.csv.gz")):      # one hour at a time keeps memory small
         R = list(csv.DictReader(io.TextIOWrapper(gzip.open(f))))
         if R: parts.append({**{k: n(R, k) for k in R[0] if k != "ticker"}, "ticker": np.array([r["ticker"] for r in R], dtype="U40")})
     D = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
