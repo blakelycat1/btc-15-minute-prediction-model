@@ -1,6 +1,6 @@
 """Read-only data sources. Every outbound HTTP call is GET."""
 from __future__ import annotations
-import json, time, urllib.request, urllib.parse, datetime, threading, os, base64
+import json, time, urllib.request, urllib.parse, datetime, threading, os, base64, re
 from collections import deque
 from statistics import median
 from engine import Bar, asks_from_book, finite
@@ -10,12 +10,14 @@ COINBASE="https://api.exchange.coinbase.com"
 KRAKEN="https://api.kraken.com/0/public"
 SERIES="KXBTC15M"
 
-def index_auth_headers(key_id, pem, stamp):
-    """Sign only the documented read-only websocket handshake path."""
+def index_auth_headers(key_id, pem, stamp, path="/trade-api/ws/v2"):
+    """Sign only the read-only index handshake or BTC15M public market-data GET."""
+    if path!="/trade-api/ws/v2" and not re.fullmatch(r"/trade-api/v2/(?:markets(?:/KXBTC15M-[A-Z0-9-]+(?:/orderbook)?)?|series/KXBTC15M)",path):
+        raise ValueError("Refusing to sign non-market-data path")
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ed25519, rsa, padding
     key=serialization.load_pem_private_key(pem,password=None)
-    message=(str(stamp)+"GET/trade-api/ws/v2").encode()
+    message=(str(stamp)+"GET"+path).encode()
     if isinstance(key,ed25519.Ed25519PrivateKey): sig=key.sign(message)
     elif isinstance(key,rsa.RSAPrivateKey):
         sig=key.sign(message,padding.PSS(mgf=padding.MGF1(hashes.SHA256()),salt_length=padding.PSS.DIGEST_LENGTH),hashes.SHA256())
@@ -49,10 +51,18 @@ def epoch(s):
 def iso(ts):
     return datetime.datetime.fromtimestamp(ts,datetime.timezone.utc).isoformat()
 
-def get_json(base,path,params=None,timeout=7):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs): return None
+
+def get_json(base,path,params=None,timeout=7,auth=None):
     url=base+path+("?" + urllib.parse.urlencode(params) if params else "")
-    req=urllib.request.Request(url,headers={"User-Agent":"SentinelV2-PaperResearch/2.0","Accept":"application/json"},method="GET")
-    with urllib.request.urlopen(req,timeout=timeout) as r:
+    headers={"User-Agent":"SentinelV2-PaperResearch/2.1","Accept":"application/json"}
+    if auth is not None:
+        if base!=KALSHI: raise ValueError("Refusing to send Kalshi signature to another host")
+        headers.update(auth)
+    req=urllib.request.Request(url,headers=headers,method="GET")
+    opener=urllib.request.build_opener(NoRedirect()).open if auth is not None else urllib.request.urlopen
+    with opener(req,timeout=timeout) as r:
         return json.load(r)
 
 def parse_market(m, now):
@@ -98,6 +108,16 @@ class LiveFeeds:
         self.fee_note="Standard taker estimate (series fee not verified)"
     def set_error(self,k,e):
         with self.lock: self.errors[k]=str(e)[:220] if e else None
+    def market_get(self,path,params=None):
+        if not self.index_configured:
+            if self.index_requested: raise ValueError("Official data credentials not configured")
+            return get_json(KALSHI,path,params)
+        try:
+            with open(os.environ["KALSHI_PRIVATE_KEY_PATH"],"rb") as key:
+                headers=index_auth_headers(os.environ["KALSHI_API_KEY_ID"],key.read(),int(time.time()*1000),"/trade-api/v2"+path)
+        except Exception as e:
+            raise ValueError("Official market-data signing unavailable: "+type(e).__name__) from None
+        return get_json(KALSHI,path,params,auth=dict(h.split(": ",1) for h in headers))
     def start(self):
         for name,fn,interval in (("coinbase",self.poll_coinbase,2),("kraken",self.poll_kraken,3),
                                  ("candles",self.poll_bars,30),("kalshi",self.poll_market,10),
@@ -181,7 +201,7 @@ class LiveFeeds:
         with self.lock: self.bars=self.ledger.load_bars()
     def poll_market(self):
         now=time.time()
-        data=get_json(KALSHI,"/markets",{"series_ticker":SERIES,"status":"open","limit":100})
+        data=self.market_get("/markets",{"series_ticker":SERIES,"status":"open","limit":100})
         markets=[p for m in data.get("markets",[]) if (p:=parse_market(m,now))]
         market=min(markets,key=lambda m:m["close"]) if markets else None
         with self.lock:
@@ -193,21 +213,21 @@ class LiveFeeds:
         with self.lock: market=self.market.copy() if self.market else None
         if not market: return
         started=time.time()
-        raw=get_json(KALSHI,"/markets/"+urllib.parse.quote(market["ticker"],safe="")+"/orderbook",{"depth":10})
+        raw=self.market_get("/markets/"+urllib.parse.quote(market["ticker"],safe="")+"/orderbook",{"depth":10})
         finished=time.time()
         book=asks_from_book(raw)
         with self.lock:
             if self.market and self.market["ticker"]==market["ticker"]:
                 self.book=book;self.book_time=finished;self.book_rtt=finished-started
     def poll_fee(self):
-        data=get_json(KALSHI,"/series/"+SERIES)
+        data=self.market_get("/series/"+SERIES)
         series=data.get("series",{})
         f=finite(series.get("fee_multiplier"))
         if f is not None and f>0:
             with self.lock:
                 self.fee_multiplier=f; self.fee_note="Series multiplier; taker fees estimated"
     def get_outcome(self,ticker):
-        m=get_json(KALSHI,"/markets/"+urllib.parse.quote(ticker,safe="")).get("market",{})
+        m=self.market_get("/markets/"+urllib.parse.quote(ticker,safe="")).get("market",{})
         return m.get("result") if m.get("status") in ("finalized","settled") and m.get("result") in ("yes","no") else None
     def index_loop(self):
         """Optional read-only authenticated WebSocket. Never subscribes to order channels."""
