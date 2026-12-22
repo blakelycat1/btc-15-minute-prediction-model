@@ -10,6 +10,39 @@ COINBASE="https://api.exchange.coinbase.com"
 KRAKEN="https://api.kraken.com/0/public"
 SERIES="KXBTC15M"
 
+def index_auth_headers(key_id, pem, stamp):
+    """Sign only the documented read-only websocket handshake path."""
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519, rsa, padding
+    key=serialization.load_pem_private_key(pem,password=None)
+    message=(str(stamp)+"GET/trade-api/ws/v2").encode()
+    if isinstance(key,ed25519.Ed25519PrivateKey): sig=key.sign(message)
+    elif isinstance(key,rsa.RSAPrivateKey):
+        sig=key.sign(message,padding.PSS(mgf=padding.MGF1(hashes.SHA256()),salt_length=padding.PSS.DIGEST_LENGTH),hashes.SHA256())
+    else: raise ValueError("Unsupported Kalshi signing key")
+    return ["KALSHI-ACCESS-KEY: "+key_id,"KALSHI-ACCESS-TIMESTAMP: "+str(stamp),
+            "KALSHI-ACCESS-SIGNATURE: "+base64.b64encode(sig).decode()]
+
+def parse_brti_packet(packet,now):
+    """Validate the documented upstream tick and separately labeled average metadata."""
+    try:
+        if packet.get("type")!="cfbenchmarks_value": return None
+        msg=packet["msg"]
+        if msg["index_id"]!="BRTI": return None
+        raw=msg["data"];raw=json.loads(raw) if isinstance(raw,str) else raw
+        if raw.get("id")!="BRTI" or raw.get("type")!="value": return None
+        stamp=finite(raw["time"]);value=finite(raw["value"])
+        if stamp is None or value is None or value<=0 or not 0<=now-stamp/1000<4: return None
+        def window(name):
+            data=msg.get(name)
+            if not isinstance(data,dict): return None
+            avg=finite(data.get("value"));count=data.get("window_size");start=finite(data.get("window_start_ts_ms"));end=finite(data.get("window_end_ts_exclusive"))
+            if avg is None or avg<=0 or type(count) is not int or not 1<=count<=60 or start is None or end is None or end<start: return None
+            return {"value":avg,"count":count,"start_ms":start,"end_ms":end}
+        return {"timestamp":stamp/1000,"value":value,"rolling":window("avg_60s_data"),
+                "quarter":window("last_60s_windowed_average_15min")}
+    except (KeyError,TypeError,ValueError,AttributeError): return None
+
 def epoch(s):
     return datetime.datetime.fromisoformat(s.replace("Z","+00:00")).timestamp()
 
@@ -41,7 +74,7 @@ class LiveFeeds:
     """Two public spot venues + authenticated BRTI when optional credentials are configured.
     Spot proxy is clearly separate from official settlement.
     """
-    def __init__(self,ledger):
+    def __init__(self,ledger,require_brti=False):
         self.ledger=ledger
         self.lock=threading.RLock()
         self.stop=threading.Event()
@@ -57,9 +90,10 @@ class LiveFeeds:
         self.book={}
         self.book_time=0
         self.book_rtt=None
-        self.index_ticks={}
+        self.index_latest=None
         self.last_market_check=0
-        self.index_requested=bool(os.getenv("KALSHI_API_KEY_ID") and os.getenv("KALSHI_PRIVATE_KEY_PATH"))
+        self.index_requested=bool(require_brti or os.getenv("KALSHI_API_KEY_ID") or os.getenv("KALSHI_PRIVATE_KEY_PATH"))
+        self.index_configured=bool(os.getenv("KALSHI_API_KEY_ID") and os.getenv("KALSHI_PRIVATE_KEY_PATH"))
         self.fee_multiplier=1.
         self.fee_note="Standard taker estimate (series fee not verified)"
     def set_error(self,k,e):
@@ -69,8 +103,10 @@ class LiveFeeds:
                                  ("candles",self.poll_bars,30),("kalshi",self.poll_market,10),
                                  ("book",self.poll_book,.8),("fee",self.poll_fee,600)):
             threading.Thread(target=self.loop,args=(name,fn,interval),daemon=True).start()
-        if self.index_requested:
+        if self.index_configured:
             threading.Thread(target=self.index_loop,daemon=True).start()
+        elif self.index_requested:
+            self.set_error("index","Official BRTI unavailable: configure key ID and secret file path")
     def loop(self,name,fn,interval):
         backoff=interval
         while not self.stop.is_set():
@@ -178,35 +214,28 @@ class LiveFeeds:
         while not self.stop.is_set():
             try:
                 import websocket
-                from cryptography.hazmat.primitives import hashes, serialization
-                from cryptography.hazmat.primitives.asymmetric import padding
                 with open(os.environ["KALSHI_PRIVATE_KEY_PATH"],"rb") as f:
-                    key=serialization.load_pem_private_key(f.read(),password=None)
-                stamp=str(int(time.time()*1000))
+                    pem=f.read()
+                stamp=int(time.time()*1000)
                 path="/trade-api/ws/v2"
-                sig=base64.b64encode(key.sign((stamp+"GET"+path).encode(),
-                    padding.PSS(mgf=padding.MGF1(hashes.SHA256()),salt_length=padding.PSS.DIGEST_LENGTH),hashes.SHA256())).decode()
-                headers=["KALSHI-ACCESS-KEY: "+os.environ["KALSHI_API_KEY_ID"],
-                         "KALSHI-ACCESS-TIMESTAMP: "+stamp,"KALSHI-ACCESS-SIGNATURE: "+sig]
+                headers=index_auth_headers(os.environ["KALSHI_API_KEY_ID"],pem,stamp)
+                del pem
                 ws=websocket.create_connection("wss://external-api-ws.kalshi.com"+path,header=headers,timeout=15)
                 try:
                     ws.send(json.dumps({"id":1,"cmd":"subscribe","params":{"channels":["cfbenchmarks_value"],"index_ids":["BRTI"]}}))
                     while not self.stop.is_set():
                         packet=json.loads(ws.recv())
                         if packet.get("type")=="error": raise ValueError("Index subscription rejected")
-                        if packet.get("type")!="cfbenchmarks_value": continue
-                        msg=packet["msg"]
-                        if msg.get("index_id")!="BRTI": continue
-                        raw=msg["data"]; raw=json.loads(raw) if isinstance(raw,str) else raw
-                        ts=float(raw["time"])/1000; value=float(raw["value"])
-                        if value<=0 or abs(time.time()-ts)>15: continue
+                        tick=parse_brti_packet(packet,time.time())
+                        if tick is None: continue
                         with self.lock:
-                            now=time.time(); self.index_ticks[int(ts)]=value
-                            self.index_ticks={k:v for k,v in self.index_ticks.items() if k>now-180}
+                            if self.index_latest and tick["timestamp"]<=self.index_latest["timestamp"]: continue
+                            self.index_latest=tick
                             self.errors["index"]=None
                 finally: ws.close()
             except Exception as e:
                 # Do not expose configuration paths or credentials to HTTP clients.
+                with self.lock: self.index_latest=None
                 self.set_error("index","Official index unavailable: "+type(e).__name__)
                 self.stop.wait(10)
     def snapshot(self):
@@ -215,10 +244,10 @@ class LiveFeeds:
             venue={k:dict(v,age=round(now-v["ts"],2)) for k,v in self.venue.items()}
             fresh={k:v for k,v in venue.items() if 0<=v["age"]<=12}
             spot=fresh.get("coinbase",{}).get("price")
-            idx_ts=max(self.index_ticks,default=0)
-            index=self.index_ticks.get(idx_ts) if now-idx_ts<4 else None
-            source="CF BRTI" if index else "Coinbase spot proxy"
-            model_price=index if index else spot
+            recent=self.index_latest if self.index_latest and 0<=now-self.index_latest["timestamp"]<4 and not self.errors.get("index") else None
+            index=recent["value"] if recent else None
+            source="CF BRTI" if index else "CF BRTI unavailable" if self.index_requested else "Coinbase spot proxy"
+            model_price=index if self.index_requested else spot
             # Need both fresh, post-gap tapes; no stale/truncated feed signal.
             tape_ok=len(fresh)==2 and all(now>self.gaps_until[k] for k in ("coinbase","kraken"))
             if len(fresh)==2 and spot:
@@ -228,12 +257,16 @@ class LiveFeeds:
             if self.index_requested and not index: data_ok=False
             market=self.market.copy() if self.market else None
             final=None
-            if market and index and market["close"]-now<60:
-                a=int(market["close"])-60;b=int(now)
-                final=[self.index_ticks[t] for t in range(a,b) if t in self.index_ticks]
+            if market and recent and 0<market["close"]-now<60:
+                q=recent["quarter"]
+                # Kalshi's window excludes the start boundary and includes the close tick.
+                start=market["close"]-60
+                if q and abs(q["start_ms"]/1000-start)<.001 and q["count"]==int(recent["timestamp"])-int(start):
+                    final=q
             return {"now":now,"market":market,"book":{k:list(v) for k,v in self.book.items()},
                     "book_time":self.book_time,"book_rtt":self.book_rtt,"model_price":model_price,"spot":spot,
                     "source":source,"healthy":data_ok,"bars":list(self.bars),"tape":list(self.tape),
-                    "venue":venue,"errors":dict(self.errors),"index":index,"known_final":final,
+                    "venue":venue,"errors":dict(self.errors),"index":index,"index_age":now-recent["timestamp"] if recent else None,
+                    "index_rolling":recent["rolling"] if recent else None,"known_final":None,"known_window":final,
                     "fee_multiplier":self.fee_multiplier,"fee_note":self.fee_note,
                     "tape_ok":tape_ok}
