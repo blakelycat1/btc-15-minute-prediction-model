@@ -4,7 +4,7 @@ from datetime import datetime,timezone
 from unittest.mock import patch
 from engine import Bar, asks_from_book, estimate_fill, fee_estimate, settlement_probability, features, decide
 from ledger import Ledger
-from feeds import parse_market, LiveFeeds
+from feeds import parse_market, LiveFeeds, parse_brti_packet, index_auth_headers
 from demo import DemoFeeds
 from app import Research
 
@@ -64,6 +64,39 @@ class EngineTests(unittest.TestCase):
             f=LiveFeeds(Ledger(Path(tmp)/"test.db"))
             self.assertEqual(f.snapshot()["source"],"Coinbase spot proxy")
             self.assertFalse(f.snapshot()["healthy"])
+    def test_brti_required_does_not_fall_back_to_spot(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.dict("os.environ",{},clear=True):
+            f=LiveFeeds(Ledger(Path(tmp)/"test.db"),require_brti=True)
+            now=time.time()
+            f.venue={"coinbase":{"price":65000,"ts":now-1},"kraken":{"price":65000,"ts":now-1}}
+            s=f.snapshot()
+            self.assertEqual(s["spot"],65000)
+            self.assertEqual(s["source"],"CF BRTI unavailable")
+            self.assertIsNone(s["model_price"])
+            self.assertFalse(s["healthy"])
+    def test_official_brti_packet_and_window(self):
+        now=1800000000.5
+        packet={"type":"cfbenchmarks_value","msg":{"index_id":"BRTI","data":json.dumps({"type":"value","id":"BRTI","time":1800000000000,"value":"68000.12"}),
+            "avg_60s_data":{"value":"67999.55","window_size":60,"window_start_ts_ms":1799999940000,"window_end_ts_exclusive":1800000000000},
+            "last_60s_windowed_average_15min":{"value":"68001.25","window_size":14,"window_start_ts_ms":1799999986000,"window_end_ts_exclusive":1800000000000}}}
+        parsed=parse_brti_packet(packet,now)
+        self.assertEqual(parsed["value"],68000.12)
+        self.assertEqual(parsed["rolling"]["count"],60)
+        self.assertEqual(parsed["quarter"]["value"],68001.25)
+        self.assertIsNone(parse_brti_packet(packet,now+10))
+        self.assertIsNone(parse_brti_packet(packet,now-1))
+        self.assertGreater(settlement_probability(100,100,30,1,known_window={"value":101,"count":30}),.5)
+        self.assertIsNone(settlement_probability(100,100,30,1,known_window={"value":101,"count":0}))
+    def test_ed25519_and_rsa_handshake_signature(self):
+        import base64
+        from cryptography.hazmat.primitives import serialization,hashes
+        from cryptography.hazmat.primitives.asymmetric import rsa,ed25519,padding
+        for key in (ed25519.Ed25519PrivateKey.generate(),rsa.generate_private_key(public_exponent=65537,key_size=2048)):
+            pem=key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption())
+            headers=index_auth_headers("test-key-id",pem,123)
+            signature=base64.b64decode(headers[2].split(": ",1)[1]);message=b"123GET/trade-api/ws/v2"
+            if isinstance(key,ed25519.Ed25519PrivateKey): key.public_key().verify(signature,message)
+            else: key.public_key().verify(signature,message,padding.PSS(mgf=padding.MGF1(hashes.SHA256()),salt_length=padding.PSS.DIGEST_LENGTH),hashes.SHA256())
 
 class LedgerTests(unittest.TestCase):
     def setUp(self):
