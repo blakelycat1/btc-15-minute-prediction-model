@@ -4,7 +4,7 @@ from datetime import datetime,timezone
 from unittest.mock import patch
 from engine import Bar, asks_from_book, estimate_fill, fee_estimate, settlement_probability, features, decide
 from ledger import Ledger
-from feeds import parse_market, LiveFeeds, parse_brti_packet, index_auth_headers
+from feeds import parse_market, LiveFeeds, parse_brti_packet, parse_brti_rest, index_auth_headers
 from demo import DemoFeeds
 from app import Research
 
@@ -102,6 +102,18 @@ class EngineTests(unittest.TestCase):
             if isinstance(key,ed25519.Ed25519PrivateKey): key.public_key().verify(signature,message)
             else: key.public_key().verify(signature,message,padding.PSS(mgf=padding.MGF1(hashes.SHA256()),salt_length=padding.PSS.DIGEST_LENGTH),hashes.SHA256())
             with self.assertRaises(ValueError): index_auth_headers("test-key-id",pem,123,"/trade-api/v2/portfolio/orders")
+    def test_passthrough_uses_only_actual_official_second_ticks(self):
+        last=1800000000000
+        payload=[{"time":last-i*1000,"value":str(68000+i)} for i in range(61)]
+        result=parse_brti_rest({"data":{"payload":payload}},last/1000+.5)
+        self.assertEqual(result["value"],68000)
+        self.assertEqual(result["transport"],"REST")
+        self.assertEqual(result["rolling"]["count"],60)
+        self.assertAlmostEqual(result["rolling"]["value"],68030.5)
+        self.assertEqual(result["quarter"]["count"],60)
+        result=parse_brti_rest({"data":{"payload":payload[:20]+payload[21:]}},last/1000+.5)
+        self.assertEqual(result["rolling"]["count"],59)
+        self.assertIsNone(parse_brti_rest({"data":{"payload":payload}},last/1000+5))
 
 class LedgerTests(unittest.TestCase):
     def setUp(self):
