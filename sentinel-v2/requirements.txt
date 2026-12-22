@@ -1,1 +1,2 @@
-# The demo and public-data research modes use Python 3.11+ standard library only.
+# BRTI deployment uses the authenticated read-only index WebSocket.
+-r requirements-index.txt
