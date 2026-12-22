@@ -1,0 +1,187 @@
+"""Price-delay recorder. Records only: it has no order code and cannot trade.
+
+Five times a second it writes the latest official index (BRTI), Kalshi best bid/ask,
+Coinbase spot, and two public Bitcoin futures prices, all stamped by one local clock.
+"""
+from __future__ import annotations
+import collections, gzip, json, os, re, shutil, threading, time, urllib.parse, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from kalshi import StreamBook, epoch, finite, index_auth_headers
+
+DATA = Path(os.getenv("RECORDER_DATA_DIR", "data"))
+STEP = .2
+KWS = os.getenv("KALSHI_WS", "wss://external-api-ws.kalshi.com/trade-api/ws/v2")
+KREST = os.getenv("KALSHI_REST", "https://external-api.kalshi.com/trade-api/v2")
+URLS = {"coinbase": os.getenv("COINBASE_WS", "wss://ws-feed.exchange.coinbase.com"),
+        "krakenf": os.getenv("KRAKENF_WS", "wss://futures.kraken.com/ws/v1"),
+        "cbfut": os.getenv("CBFUT_WS", "wss://advanced-trade-ws.coinbase.com")}
+SUBS = {"coinbase": {"type": "subscribe", "product_ids": ["BTC-USD"], "channels": ["ticker"]},
+        "krakenf": {"event": "subscribe", "feed": "ticker", "product_ids": ["PF_XBTUSD"]},
+        "cbfut": {"type": "subscribe", "product_ids": ["BIP-20DEC30-CDE"], "channel": "ticker"}}
+COLS = ["t", "ticker", "strike", "close", "brti", "brti_t", "yes_bid", "yes_bid_n", "yes_ask", "yes_ask_n", "book_t",
+        "coinbase", "coinbase_t", "krakenf", "krakenf_t", "cbfut", "cbfut_t"]
+
+class State:
+    def __init__(self):
+        self.lock = threading.RLock(); self.px = {}; self.market = None; self.book = None
+        self.errors = {}; self.count = collections.Counter(); self.started = time.time(); self.rows = 0; self.late = 0
+    def put(self, name, price, now=None):
+        price = finite(price)
+        if price and price > 0:
+            with self.lock:
+                self.px[name] = (price, now or time.time()); self.count[name] += 1; self.errors.pop(name, None)
+    def fail(self, name, e):
+        code = getattr(e, "status_code", None)   # never log headers, keys or paths
+        with self.lock: self.errors[name] = type(e).__name__ + (f" HTTP {code}" if isinstance(code, int) else "")
+    def row(self, now):
+        with self.lock:
+            m = self.market if self.market and now < self.market["close"] else None
+            b = self.book if m and self.book and self.book["ticker"] == m["ticker"] else None
+            g = lambda n: self.px.get(n, ("", ""))
+            r = [f"{now:.3f}", m["ticker"] if m else "", m["strike"] if m else "", int(m["close"]) if m else ""]
+            r += self._p(g("brti"))
+            r += [*b["top"], f"{b['t']:.3f}"] if b else [""] * 5
+            for n in ("coinbase", "krakenf", "cbfut"): r += self._p(g(n))
+            return r
+    @staticmethod
+    def _p(v): return [v[0], f"{v[1]:.3f}" if v[1] else ""]
+
+S = State()
+
+def signed():
+    with open(os.environ["KALSHI_PRIVATE_KEY_PATH"], "rb") as f:
+        return index_auth_headers(os.environ["KALSHI_API_KEY_ID"], f.read(), int(time.time() * 1000))
+
+def mid(a, b):
+    a, b = finite(a), finite(b)
+    return (a + b) / 2 if a and b and 0 < a <= b else None
+
+def on_packet(name, p):
+    if name == "brti":
+        if p.get("type") == "error": raise ValueError("subscription rejected")
+        if p.get("type") == "cfbenchmarks_value_5hz" and p["msg"].get("index_id") == "BRTI": S.put("brti", p["msg"]["value_usd"])
+    elif name == "coinbase":
+        if p.get("type") == "error": raise ValueError("subscription rejected")
+        if p.get("type") == "ticker": S.put(name, mid(p.get("best_bid"), p.get("best_ask")) or p.get("price"))
+    elif name == "krakenf":
+        if p.get("event") in ("error", "alert"): raise ValueError("subscription rejected")
+        if p.get("feed") == "ticker" and p.get("product_id") == "PF_XBTUSD": S.put(name, mid(p.get("bid"), p.get("ask")) or p.get("last"))
+    elif name == "cbfut":
+        if p.get("type") == "error": raise ValueError("subscription rejected")
+        for e in p.get("events", []) if p.get("channel") == "ticker" else []:
+            for t in e.get("tickers", []): S.put(name, mid(t.get("best_bid"), t.get("best_ask")) or t.get("price"))
+
+def stream(name):
+    import websocket
+    delay = 2.
+    while True:
+        try:
+            kalshi = name == "brti"
+            ws = websocket.create_connection(KWS if kalshi else URLS[name], header=signed() if kalshi else [], timeout=10)
+            try:
+                ws.send(json.dumps({"id": 1, "cmd": "subscribe", "params": {"channels": ["cfbenchmarks_value_5hz"], "index_ids": ["BRTI"]}} if kalshi else SUBS[name]))
+                ws.settimeout(20)
+                while True:
+                    on_packet(name, json.loads(ws.recv())); delay = 2.
+            finally: ws.close()
+        except Exception as e:
+            S.fail(name, e)
+            with S.lock: S.px.pop(name, None)
+        time.sleep(delay); delay = min(60., delay * 2)
+
+def market_loop():
+    while True:
+        wait = 5.
+        try:
+            now = time.time()
+            q = urllib.parse.urlencode({"series_ticker": "KXBTC15M", "status": "open", "limit": 100})
+            with urllib.request.urlopen(urllib.request.Request(KREST + "/markets?" + q, headers={"User-Agent": "sentinel-recorder/1"}), timeout=8) as r:
+                ms = json.load(r).get("markets", [])
+            live = [dict(ticker=m["ticker"], strike=float(m["floor_strike"]), close=epoch(m["close_time"])) for m in ms
+                    if m.get("floor_strike") and epoch(m["open_time"]) <= now < epoch(m["close_time"])]
+            with S.lock:
+                S.market = min(live, key=lambda m: m["close"]) if live else None; S.errors.pop("market", None)
+            wait = 1. if not live else min(5., max(.5, S.market["close"] - time.time() + .3))
+        except Exception as e: S.fail("market", e)
+        time.sleep(wait)
+
+def book_loop():
+    import websocket
+    delay = 1.
+    while True:
+        with S.lock: m = S.market
+        if not m or time.time() >= m["close"]: time.sleep(.25); continue
+        try:
+            ws = websocket.create_connection(KWS, header=signed(), timeout=10)
+            try:
+                ws.send(json.dumps({"id": 1, "cmd": "subscribe", "params": {"channels": ["orderbook_delta"], "market_ticker": m["ticker"]}}))
+                ws.settimeout(2); sb = StreamBook(m["ticker"]); quiet = 0
+                while time.time() < m["close"]:
+                    try: p = json.loads(ws.recv()); quiet = 0
+                    except websocket.WebSocketTimeoutException:
+                        quiet += 1
+                        if quiet > 10: raise ValueError("quiet")
+                        continue
+                    now = time.time(); u = sb.apply(p, now)
+                    if u and u["book"]:
+                        y, n = u["book"]["yes"], u["book"]["no"]
+                        top = [round(1 - n[0][0], 4) if n else "", n[0][1] if n else "", y[0][0] if y else "", y[0][1] if y else ""]
+                        with S.lock:
+                            S.book = {"ticker": m["ticker"], "top": top, "t": now}; S.count["book"] += 1; S.errors.pop("book", None)
+                        delay = 1.
+            finally: ws.close()
+        except Exception as e:
+            S.fail("book", e)
+            with S.lock: S.book = None
+            time.sleep(delay); delay = min(30., delay * 2)
+
+def write_rows(rows, now):
+    """One complete gzip member per flush, so a crash loses at most the last few seconds."""
+    f = DATA / time.strftime("ticks_%Y%m%d_%H.csv.gz", time.gmtime(now))
+    text = "".join(",".join(map(str, r)) + "\n" for r in rows)
+    if not f.exists(): text = ",".join(COLS) + "\n" + text
+    with open(f, "ab") as h: h.write(gzip.compress(text.encode(), 6))
+
+def sampler():
+    buf = []; nxt = time.time() // STEP * STEP + STEP; flushed = time.time()
+    while True:
+        time.sleep(max(0, nxt - time.time())); now = time.time()
+        if now - nxt > STEP: S.late += int((now - nxt) / STEP); nxt = now // STEP * STEP
+        nxt += STEP; buf.append(S.row(now)); S.rows += 1
+        if now - flushed >= 15 or time.gmtime(now).tm_hour != time.gmtime(flushed).tm_hour:
+            try:
+                if shutil.disk_usage(DATA).free < 40e6: raise OSError("disk nearly full")
+                write_rows(buf, flushed); S.errors.pop("disk", None)
+            except Exception as e: S.fail("disk", e)
+            buf = []; flushed = now
+
+def status():
+    now = time.time(); fs = sorted(DATA.glob("ticks_*.csv.gz"))
+    with S.lock:
+        return {"recording_only": True, "now": now, "uptime_s": round(now - S.started), "rows": S.rows, "missed_samples": S.late,
+                "market": S.market, "book": S.book, "prices": {k: {"price": v[0], "age_s": round(now - v[1], 2)} for k, v in S.px.items()},
+                "updates": dict(S.count), "errors": dict(S.errors), "files": len(fs), "mb": round(sum(f.stat().st_size for f in fs) / 1e6, 2),
+                "disk_free_mb": round(shutil.disk_usage(DATA).free / 1e6), "permanent_storage": os.path.ismount(DATA)}
+
+class Web(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, code, body, kind="application/json"):
+        self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p in ("/", "/status"): return self.out(200, json.dumps(status(), indent=1).encode())
+        if p == "/healthz": return self.out(200, b"ok", "text/plain")
+        if p == "/files": return self.out(200, json.dumps([[f.name, f.stat().st_size] for f in sorted(DATA.glob("ticks_*.csv.gz"))]).encode())
+        n = p.removeprefix("/files/")
+        if p.startswith("/files/") and re.fullmatch(r"ticks_\d{8}_\d{2}\.csv\.gz", n) and (DATA / n).exists():
+            return self.out(200, (DATA / n).read_bytes(), "application/gzip")
+        self.out(404, b"{}")
+
+if __name__ == "__main__":
+    try: DATA.mkdir(parents=True, exist_ok=True); (DATA / ".w").touch()
+    except OSError: DATA = Path("data"); DATA.mkdir(exist_ok=True); print("No permanent disk yet: using temporary storage", flush=True)
+    for fn, a in [(market_loop, ()), (book_loop, ()), (sampler, ())] + [(stream, (n,)) for n in ("brti", *URLS)]:
+        threading.Thread(target=fn, args=a, daemon=True).start()
+    print("Recorder running: records only, no orders", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT", "8000"))), Web).serve_forever()
