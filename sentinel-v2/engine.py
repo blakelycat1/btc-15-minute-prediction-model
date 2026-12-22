@@ -7,7 +7,7 @@ from math import erf, sqrt, log, isfinite
 from statistics import median, stdev, mean
 from typing import Iterable
 
-VERSION = "2.0.0"
+VERSION = "2.1.0-brti"
 STRATEGIES = ("combined", "trend", "breakout", "sweep", "order_flow")
 LABELS = {"combined":"Sentinel confluence", "trend":"Trend continuation",
           "breakout":"Breakout confirmation", "sweep":"Liquidity sweep",
@@ -26,7 +26,8 @@ def normal_cdf(x):
     return 0.5 * (1 + erf(x / sqrt(2)))
 
 def settlement_probability(current: float, strike: float, remaining: float,
-                           sigma_min: float, known_final: list[float] | None = None):
+                           sigma_min: float, known_final: list[float] | None = None,
+                           *, known_window: dict | None = None):
     """Approximate arithmetic Brownian settlement average; sigma_min is USD/sqrt(min).
     During final minute, require actual preceding 1-second samples. No zero-vol certainty.
     """
@@ -37,6 +38,13 @@ def settlement_probability(current: float, strike: float, remaining: float,
     if t >= 60:
         mu = current
         variance = sigma*sigma*(t-60+60/3)
+    elif known_window is not None:
+        # Official observed quarter-hour window: forecast only its unobserved ticks.
+        n=known_window.get("count");avg=finite(known_window.get("value"))
+        if type(n) is not int or not 1<=n<60 or avg is None or avg<=0: return None
+        m=60-n
+        mu=(avg*n + current*m)/60
+        variance=sigma*sigma*m*(m+1)*(2*m+1)/(6*60**2)
     else:
         n = 60 - int(t)
         if known_final is None or len(known_final) != n:
