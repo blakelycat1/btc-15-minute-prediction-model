@@ -195,42 +195,17 @@ class LedgerTests(unittest.TestCase):
         events=[a["event"] for a in self.db.recent("audit","demo",100)]
         self.assertEqual(events.count("OBSERVATION"),1)
         self.assertEqual(events.count("OBSERVATION_UNREADY"),1)
-    def test_live_post_signal_quote_must_be_verified(self):
+    def test_prediction_only_never_creates_fill(self):
         feed=DemoFeeds();r=Research(feed,self.db,"live")
         s=feed.snapshot();s["market"]["close"]=s["now"]+300
         s["book"]={"yes":[(.55,100)],"no":[(.47,100)]}
-        s["book_transport"]="WS";s["book_observed_after"]=s["now"]
         f={"history":180,"trend":"yes","breakout":"yes","sweep":"neutral","taker_buy":.75,
            "volume_ratio":2,"tape_count":20,"sigma_min":20}
-        with patch("app.features",return_value=f),patch("app.settlement_probability",return_value=.86):
-            with patch.object(feed,"snapshot",return_value=s):
-                r.tick()
-                for pending in r.pending.values(): pending["wall"]-=3.1
-                # Receipt is fresh, but exchange timestamp still predates required delay.
-                s["now"]+=1.5;s["book_time"]+=1.5
-                r.tick()
-                self.assertEqual(self.db.account("live","combined")["open"],0)
-                self.assertIn("No verified post-signal quote within 3 seconds",
-                              r.decision_counts["combined"]["rejections"])
-    def test_full_paper_lifecycle_mocked_feed(self):
-        # Deterministic controlled data: trigger signal, wait a second, then observe new quote.
-        feed=DemoFeeds()
-        r=Research(feed,self.db,"demo")
-        f={"history":180,"trend":"yes","breakout":"yes","sweep":"neutral","taker_buy":.75,
-           "volume_ratio":2,"tape_count":20,"sigma_min":20}
-        with patch("app.features",return_value=f),patch("app.settlement_probability",return_value=.86):
-            s=feed.snapshot(); s["book"]={"yes":[(.55,100)],"no":[(.47,100)]}
-            s["remaining"]=300
-            s["market"]["close"]=s["now"]+300
-            with patch.object(feed,"snapshot",return_value=s):
-                r.tick()
-                self.assertEqual(r.get()["reports"]["combined"]["signal"],"CHECKING FILL")
-                for pending in r.pending.values(): pending["wall"]-=1.5
-                r.tick()
-                self.assertEqual(self.db.account("demo","combined")["open"],1)
-                r.tick()
-                self.assertEqual(self.db.account("demo","combined")["open"],1)
-                self.db.settle("demo",s["market"]["ticker"],"yes",s["market"]["close"])
-                self.assertEqual(self.db.account("demo","combined")["closed"],1)
+        with patch("app.features",return_value=f),patch("app.settlement_probability",return_value=.86),patch.object(feed,"snapshot",return_value=s):
+            r.tick();r.tick()
+            self.assertEqual(r.get()["p_yes"],.86)
+            self.assertTrue(r.get()["prediction_only"])
+            self.assertEqual(self.db.recent("trades","live"),[])
+            self.assertEqual(r.pending,{})
 
 if __name__=="__main__": unittest.main()
