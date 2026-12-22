@@ -12,7 +12,7 @@ SERIES="KXBTC15M"
 
 def index_auth_headers(key_id, pem, stamp, path="/trade-api/ws/v2"):
     """Sign only the read-only index handshake or BTC15M public market-data GET."""
-    if path!="/trade-api/ws/v2" and not re.fullmatch(r"/trade-api/v2/(?:markets(?:/KXBTC15M-[A-Z0-9-]+(?:/orderbook)?)?|series/KXBTC15M)",path):
+    if path!="/trade-api/ws/v2" and not re.fullmatch(r"/trade-api/v2/(?:markets(?:/KXBTC15M-[A-Z0-9-]+(?:/orderbook)?)?|series/KXBTC15M|cfbenchmarks/values)",path):
         raise ValueError("Refusing to sign non-market-data path")
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ed25519, rsa, padding
@@ -41,8 +41,31 @@ def parse_brti_packet(packet,now):
             avg=finite(data.get("value"));count=data.get("window_size");start=finite(data.get("window_start_ts_ms"));end=finite(data.get("window_end_ts_exclusive"))
             if avg is None or avg<=0 or type(count) is not int or not 1<=count<=60 or start is None or end is None or end<start: return None
             return {"value":avg,"count":count,"start_ms":start,"end_ms":end}
-        return {"timestamp":stamp/1000,"value":value,"rolling":window("avg_60s_data"),
+        return {"timestamp":stamp/1000,"value":value,"transport":"WS","rolling":window("avg_60s_data"),
                 "quarter":window("last_60s_windowed_average_15min")}
+    except (KeyError,TypeError,ValueError,AttributeError): return None
+
+def parse_brti_rest(response,now):
+    """Official BRTI PER_SECOND history, as observed via Kalshi's permitted passthrough."""
+    try:
+        data=response["data"]
+        if data.get("error") or not isinstance(data.get("payload"),list): return None
+        ticks={}
+        for item in data["payload"]:
+            stamp=finite(item.get("time"));value=finite(item.get("value"))
+            if (stamp is None or value is None or value<=0 or stamp%1000!=0 or
+                not 0<=now-stamp/1000<=120 or item.get("repeatOfPreviousValue")): continue
+            ticks[int(stamp)]=value
+        if not ticks: return None
+        last=max(ticks)
+        if now-last/1000>=4: return None
+        def average(keys,start,end):
+            values=[ticks[k] for k in keys if k in ticks]
+            return {"value":sum(values)/len(values),"count":len(values),"start_ms":start,"end_ms":end} if values else None
+        rolling=average(range(last-60000,last,1000),last-60000,last)
+        close=((last-1)//900000+1)*900000;start=close-60000
+        quarter=average(range(start+1000,last+1000,1000),start,last) if start<last<=close else None
+        return {"timestamp":last/1000,"value":ticks[last],"transport":"REST","rolling":rolling,"quarter":quarter}
     except (KeyError,TypeError,ValueError,AttributeError): return None
 
 def epoch(s):
@@ -125,6 +148,7 @@ class LiveFeeds:
             threading.Thread(target=self.loop,args=(name,fn,interval),daemon=True).start()
         if self.index_configured:
             threading.Thread(target=self.index_loop,daemon=True).start()
+            threading.Thread(target=self.index_rest_loop,daemon=True).start()
         elif self.index_requested:
             self.set_error("index","Official BRTI unavailable: configure key ID and secret file path")
     def loop(self,name,fn,interval):
@@ -251,22 +275,50 @@ class LiveFeeds:
                         with self.lock:
                             if self.index_latest and tick["timestamp"]<=self.index_latest["timestamp"]: continue
                             self.index_latest=tick
-                            self.errors["index"]=None
+                            self.errors["index_ws"]=None
                 finally: ws.close()
             except Exception as e:
                 # Do not expose configuration paths or credentials to HTTP clients.
-                with self.lock: self.index_latest=None
-                self.set_error("index","Official index unavailable: "+type(e).__name__)
-                self.stop.wait(10)
+                with self.lock:
+                    if self.index_latest and self.index_latest.get("transport")=="WS": self.index_latest=None
+                status=getattr(e,"status_code",None)
+                self.set_error("index_ws","Official WS unavailable: "+type(e).__name__+(f" HTTP {status}" if isinstance(status,int) else ""))
+                if status in (401,403): return # explicit auth denial; no retries on this transport
+                self.stop.wait(30)
+    def index_rest_loop(self):
+        # Separately documented official read API; use only if WS is not producing fresh values.
+        # Never substitute spot or fabricated ticks. No redirects or non-read paths are signed.
+        self.stop.wait(8)
+        delay=2.
+        while not self.stop.is_set():
+            with self.lock:
+                fresh_ws=self.index_latest and self.index_latest.get("transport")=="WS" and 0<=time.time()-self.index_latest["timestamp"]<4
+            if fresh_ws:
+                self.stop.wait(2);continue
+            try:
+                result=self.market_get("/cfbenchmarks/values",{"id":"BRTI","maxResolution":"PER_SECOND"})
+                tick=parse_brti_rest(result,time.time())
+                if tick is None: raise ValueError("Official REST values stale or incomplete")
+                with self.lock:
+                    if not self.index_latest or tick["timestamp"]>self.index_latest["timestamp"]:
+                        self.index_latest=tick
+                    self.errors["index_rest"]=None
+                delay=2.
+            except Exception as e:
+                status=getattr(e,"code",None)
+                self.set_error("index_rest","Official REST unavailable: "+type(e).__name__+(f" HTTP {status}" if isinstance(status,int) else ""))
+                if status in (401,403): return # explicit entitlement/auth denial
+                delay=min(60,max(8,delay*2))
+            self.stop.wait(delay)
     def snapshot(self):
         now=time.time()
         with self.lock:
             venue={k:dict(v,age=round(now-v["ts"],2)) for k,v in self.venue.items()}
             fresh={k:v for k,v in venue.items() if 0<=v["age"]<=12}
             spot=fresh.get("coinbase",{}).get("price")
-            recent=self.index_latest if self.index_latest and 0<=now-self.index_latest["timestamp"]<4 and not self.errors.get("index") else None
+            recent=self.index_latest if self.index_latest and 0<=now-self.index_latest["timestamp"]<4 else None
             index=recent["value"] if recent else None
-            source="CF BRTI" if index else "CF BRTI unavailable" if self.index_requested else "Coinbase spot proxy"
+            source="CF BRTI ("+recent["transport"]+")" if index else "CF BRTI unavailable" if self.index_requested else "Coinbase spot proxy"
             model_price=index if self.index_requested else spot
             # Need both fresh, post-gap tapes; no stale/truncated feed signal.
             tape_ok=len(fresh)==2 and all(now>self.gaps_until[k] for k in ("coinbase","kraken"))
