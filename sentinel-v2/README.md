@@ -35,3 +35,12 @@ The service uses Render's assigned PORT. Leave existing key configuration privat
 - https://help.kalshi.com/en/articles/13823838-crypto-markets
 - https://docs.cdp.coinbase.com/exchange/websocket-feed/channels
 - https://docs.kraken.com/exchange/api-reference/spot-websocket-v2/trade
+
+## V3.1 candidate (branch `sentinel-v3.1-candidate`, not deployed)
+
+`v31.py` is a scoring-only candidate: V3's volatility-only forecast with Student-t
+(5 df) tails in the last 7 minutes, and no momentum or order-flow drift. It is not
+wired into `app.py`, so nothing on Render changes. To compare it with V3 on V3's
+real settled forecasts, download V3's audit zip and run:
+
+    python replay_v31.py sentinel-v3-paper-audit.zip
