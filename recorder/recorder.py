@@ -8,7 +8,7 @@ import collections, gzip, json, os, re, shutil, threading, time, urllib.parse, u
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from kalshi import epoch, finite, index_auth_headers
-import early, finalminute
+import autotrader, early, finalminute
 
 DATA = Path(os.getenv("RECORDER_DATA_DIR", "data"))
 STEP = .2
@@ -251,6 +251,9 @@ class Web(BaseHTTPRequestHandler):
         if p == "/early":
             if not FM["early"]: return self.out(503, b"{}", public=True)
             return self.out(200, json.dumps(early.summary(FM["store"], FM["early"].live)).encode(), public=True)
+        if p == "/auto":
+            if not FM["early"]: return self.out(503, b"{}", public=True)
+            return self.out(200, json.dumps(autotrader.summary(FM["store"], time.time(), FM["early"].live)).encode(), public=True)
         if p == "/files": return self.out(200, json.dumps([[f.name, f.stat().st_size] for f in sorted(DATA.glob("ticks2_*.csv.gz"))]).encode())
         n = p.removeprefix("/files/")
         if p.startswith("/files/") and re.fullmatch(r"ticks2_\d{8}_\d{2}\.csv\.gz", n) and (DATA / n).exists():

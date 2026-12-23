@@ -22,3 +22,8 @@ the odds implied by Coinbase's price, the strike and recent volatility, it paper
 cancels it after 60 seconds and holds any fill to settlement. A fill counts only if the other side's price reaches the order. No fee applies to
 resting orders in this series. `/early` returns the results. Markets closing before 12:00 PM ET on Dec 23, 2026 were used to find
 the rule and are never counted. Judge it at 1,200 settled fills (several weeks).
+
+## Auto trader (paper)
+
+`autotrader.py` runs a $100 paper account on the filled 10-14 minute orders: 10% of the balance per bet, done for the New York day
+after 3 losses. A second account makes the same bets at 3% for comparison. `/auto` returns both. No order code and no exchange login.
