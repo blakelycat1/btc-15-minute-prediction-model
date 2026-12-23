@@ -1,6 +1,7 @@
 """Auto trader on a paper account. PAPER ONLY: no exchange login, no order code, no real money.
 
-It bets two signals from one balance: every 10-14 minute paper order that fills, and every final-minute paper bet.
+It bets every 10-14 minute paper order that fills. It also traded the final-minute signal for one market on Dec 23, 2026; that is
+switched off by FINAL_UNTIL, and the one bet it made stays in the account.
 Each bet is a share of the balance. Both signals share one limit of 3 losses a day, and a bet still open counts as a possible
 loss, so a day can never end with more than 3.
 The account is worked out from the saved bets and actual Kalshi results each time, so a restart cannot lose or repeat a bet.
@@ -11,6 +12,7 @@ from finalminute import PRIMARY
 
 NY = zoneinfo.ZoneInfo("America/New_York")
 SINCE = {"early": 1798052400, "final": 1798056000}     # markets closing after 2:00 PM and 3:00 PM ET, Dec 23, 2026
+FINAL_UNTIL = 1798056900                  # final-minute bets switched off after the market that closed at 3:15 PM ET, Dec 23, 2026
 START = 100.
 MAX_LOSSES = 3                            # in one New York day, not in a row, both signals together
 PLANS = {"main": .10, "small": .03}       # share of the balance per bet
@@ -54,9 +56,9 @@ def signals(store):
     early = store.run("""SELECT o.ticker, 'early' kind, o.filled t, o.close, o.side, o.price, o.size, o.minutes, m.result FROM early_orders o LEFT JOIN early_markets m ON m.ticker=o.ticker
                          WHERE o.filled IS NOT NULL AND o.close>?""", (SINCE["early"],))
     final = store.run("""SELECT b.ticker, 'final' kind, b.t, b.close, b.side, b.price, b.size, 0 minutes, m.result FROM bets b LEFT JOIN markets m ON m.ticker=b.ticker
-                         WHERE b.delay=? AND b.close>?""", (PRIMARY, SINCE["final"]))
+                         WHERE b.delay=? AND b.close>? AND b.close<=?""", (PRIMARY, SINCE["final"], FINAL_UNTIL))
     return early + final
 
 def summary(store, now, live=None):
     x = signals(store)
-    return {"paper_only": True, "since": SINCE, "start": START, "max_losses": MAX_LOSSES, **{k: account(x, s, now) for k, s in PLANS.items()}, "order": (live or {}).get("order") if (live or {}).get("counts") else None}
+    return {"paper_only": True, "since": SINCE, "final_until": FINAL_UNTIL, "start": START, "max_losses": MAX_LOSSES, **{k: account(x, s, now) for k, s in PLANS.items()}, "order": (live or {}).get("order") if (live or {}).get("counts") else None}

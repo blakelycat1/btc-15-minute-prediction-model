@@ -45,9 +45,9 @@ class Auto(unittest.TestCase):
                 s.run("INSERT INTO early_orders VALUES(?,?,?,12,'YES',.6,.5,.5,100,?)", (f"M{k}", close, close - 720, filled)); s.run("INSERT INTO early_markets VALUES(?,?,5,'yes')", (f"M{k}", close))
             o = A.summary(s, c + 1900); self.assertEqual((o["main"]["bets"], o["main"]["balance"], o["small"]["balance"]), (1, 110, 103))
             c = A.SINCE["final"]
-            for k, close in enumerate((c, c + 900)):
+            for k, close in enumerate((c, c + 900, c + 1800, c + 90000)):      # only the second is after the start and before the switch-off
                 s.run("INSERT INTO markets VALUES(?,?,150,3,'no')", (f"N{k}", close))
                 for delay in F.DELAYS: s.run("INSERT INTO bets VALUES(?,?,?,?,45,'NO',.7,.5,.5,500,.0175)", (f"N{k}", delay, close, close - 45))
-            o = A.summary(s, c + 1000)["main"]; self.assertEqual((o["by"]["early"]["bets"], o["by"]["final"]["bets"]), (1, 1)); self.assertGreater(o["balance"], 119)
+            self.assertEqual(A.FINAL_UNTIL, c + 900); o = A.summary(s, c + 90100)["main"]; self.assertEqual((o["by"]["early"]["bets"], o["by"]["final"]["bets"]), (1, 1)); self.assertGreater(o["balance"], 119)
 
 if __name__ == "__main__": unittest.main()
