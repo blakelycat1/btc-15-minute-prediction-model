@@ -1,36 +1,62 @@
 """Auto trader on a paper account. PAPER ONLY: no exchange login, no order code, no real money.
 
-It bets every 10-14 minute paper order that fills, sized as a share of the balance, and stops for the day after 3 losses.
-The account is worked out from the saved fills and actual Kalshi results each time, so a restart cannot lose or repeat a bet.
+It bets two signals from one balance: every 10-14 minute paper order that fills, and every final-minute paper bet.
+Each bet is a share of the balance. Both signals share one limit of 3 losses a day, and a bet still open counts as a possible
+loss, so a day can never end with more than 3.
+The account is worked out from the saved bets and actual Kalshi results each time, so a restart cannot lose or repeat a bet.
 """
 from __future__ import annotations
 import datetime, math, zoneinfo
+from finalminute import PRIMARY
 
 NY = zoneinfo.ZoneInfo("America/New_York")
-SINCE = 1798052400                        # 2:00 PM ET, Dec 23, 2026: markets closing after this
+SINCE = {"early": 1798052400, "final": 1798056000}     # markets closing after 2:00 PM and 3:00 PM ET, Dec 23, 2026
 START = 100.
-MAX_LOSSES = 3                            # in one New York day, not in a row
+MAX_LOSSES = 3                            # in one New York day, not in a row, both signals together
 PLANS = {"main": .10, "small": .03}       # share of the balance per bet
+KINDS = ("early", "final")
 
 day = lambda t: datetime.datetime.fromtimestamp(t, NY).strftime("%Y-%m-%d")
 
-def account(fills, share, now, start=START, max_losses=MAX_LOSSES):
-    """fills: oldest first, each with ticker, filled, side, price, minutes, result (yes, no or None)."""
-    bal = low = start; losses, bets, skipped, wins = {}, [], 0, 0
-    for f in fills:
-        d = day(f["filled"]); n = math.floor(bal * share / f["price"] + 1e-9)
-        if losses.get(d, 0) >= max_losses or n < 1: skipped += 1; continue
-        b = {"ticker": f["ticker"], "t": f["filled"], "minutes": f["minutes"], "side": f["side"], "price": f["price"], "contracts": n, "cost": round(n * f["price"], 2), "won": None, "pnl": None, "balance": None}
-        if f["result"] in ("yes", "no"):
-            b["won"] = f["result"] == f["side"].lower(); b["pnl"] = round(n * (b["won"] - f["price"]), 2); bal = round(bal + b["pnl"], 2); b["balance"] = bal; low = min(low, bal); wins += b["won"]
-            if not b["won"]: losses[d] = losses.get(d, 0) + 1
-        bets.append(b)
-    today = day(now); mine = [b for b in bets if day(b["t"]) == today]; settled = sum(b["won"] is not None for b in bets)
-    return {"share": share, "balance": bal, "lowest": low, "bets": len(bets), "settled": settled, "won": wins, "skipped": skipped,
+def cost(n, price, kind):
+    """Total paid. Resting early orders pay no fee; final-minute bets pay Kalshi's taker fee, rounded up to a cent."""
+    return round(n * price + (math.ceil(7 * n * price * (1 - price) - 1e-9) / 100 if kind == "final" else 0), 2)
+
+def contracts(budget, price, kind, size=None):
+    n = math.floor(budget / price + 1e-9)
+    if kind == "final": n = min(n, int(size or 0))     # cannot buy more than was for sale
+    while n > 0 and cost(n, price, kind) > budget + .005: n -= 1
+    return n
+
+def account(signals, share, now, start=START, max_losses=MAX_LOSSES):
+    """signals: ticker, kind, t, close, side, price, size, minutes, result (yes, no or None), in any order."""
+    bal = low = start; losses, bets, open_, skipped = {}, [], [], 0
+    def settle(until):
+        nonlocal bal, low
+        for b in sorted((b for b in open_ if b["close"] <= until and b["result"] in ("yes", "no")), key=lambda b: (b["close"], b["t"])):
+            open_.remove(b); b["won"] = b["result"] == b["side"].lower(); b["pnl"] = round(b["contracts"] * b["won"] - b["cost"], 2)
+            bal = round(bal + b["pnl"], 2); b["balance"] = bal; low = min(low, bal)
+            if not b["won"]: losses[day(b["t"])] = losses.get(day(b["t"]), 0) + 1
+    for s in sorted(signals, key=lambda s: s["t"]):
+        settle(s["t"]); d = day(s["t"]); cash = bal - sum(b["cost"] for b in open_)
+        n = contracts(min(bal * share, cash), s["price"], s["kind"], s.get("size"))
+        if losses.get(d, 0) + sum(day(b["t"]) == d for b in open_) >= max_losses or n < 1: skipped += 1; continue
+        b = {**{k: s.get(k) for k in ("ticker", "kind", "t", "close", "minutes", "side", "price", "result")}, "contracts": n, "cost": cost(n, s["price"], s["kind"]), "won": None, "pnl": None, "balance": None}
+        bets.append(b); open_.append(b)
+    settle(math.inf); today = day(now); mine = [b for b in bets if day(b["t"]) == today]
+    tally = lambda x: {"bets": len(x), "settled": sum(b["won"] is not None for b in x), "won": sum(b["won"] is True for b in x), "pnl": round(sum(b["pnl"] or 0 for b in x), 2)}
+    return {"share": share, "balance": bal, "lowest": low, **{k: v for k, v in tally(bets).items() if k != "pnl"}, "skipped": skipped, "by": {k: tally([b for b in bets if b["kind"] == k]) for k in KINDS},
             "today": {"bets": len(mine), "won": sum(b["won"] is True for b in mine), "lost": losses.get(today, 0), "pnl": round(sum(b["pnl"] or 0 for b in mine), 2)},
-            "status": "DONE FOR TODAY" if losses.get(today, 0) >= max_losses else "OUT OF MONEY" if bal * share < .05 else "TRADING", "next_bet": round(bal * share, 2), "recent": bets[::-1][:12]}
+            "status": "DONE FOR TODAY" if losses.get(today, 0) >= max_losses else "OUT OF MONEY" if bal * share < .05 else "TRADING", "next_bet": round(bal * share, 2),
+            "open": [b for b in open_ if b["close"] > now], "recent": bets[::-1][:12]}
+
+def signals(store):
+    early = store.run("""SELECT o.ticker, 'early' kind, o.filled t, o.close, o.side, o.price, o.size, o.minutes, m.result FROM early_orders o LEFT JOIN early_markets m ON m.ticker=o.ticker
+                         WHERE o.filled IS NOT NULL AND o.close>?""", (SINCE["early"],))
+    final = store.run("""SELECT b.ticker, 'final' kind, b.t, b.close, b.side, b.price, b.size, 0 minutes, m.result FROM bets b LEFT JOIN markets m ON m.ticker=b.ticker
+                         WHERE b.delay=? AND b.close>?""", (PRIMARY, SINCE["final"]))
+    return early + final
 
 def summary(store, now, live=None):
-    fills = store.run("""SELECT o.ticker, o.filled, o.side, o.price, o.minutes, m.result FROM early_orders o LEFT JOIN early_markets m ON m.ticker=o.ticker
-                         WHERE o.filled IS NOT NULL AND o.close>? ORDER BY o.filled""", (SINCE,))
-    return {"paper_only": True, "since": SINCE, "start": START, "max_losses": MAX_LOSSES, **{k: account(fills, s, now) for k, s in PLANS.items()}, "order": (live or {}).get("order") if (live or {}).get("counts") else None}
+    x = signals(store)
+    return {"paper_only": True, "since": SINCE, "start": START, "max_losses": MAX_LOSSES, **{k: account(x, s, now) for k, s in PLANS.items()}, "order": (live or {}).get("order") if (live or {}).get("counts") else None}

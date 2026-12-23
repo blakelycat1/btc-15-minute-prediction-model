@@ -25,5 +25,8 @@ the rule and are never counted. Judge it at 1,200 settled fills (several weeks).
 
 ## Auto trader (paper)
 
-`autotrader.py` runs a $100 paper account on the filled 10-14 minute orders: 10% of the balance per bet, done for the New York day
-after 3 losses. A second account makes the same bets at 3% for comparison. `/auto` returns both. No order code and no exchange login.
+`autotrader.py` runs a $100 paper account on both signals: every 10-14 minute order that fills, and every final-minute paper bet
+(1-second price, taker fee included, never more contracts than were for sale). 10% of the balance per bet, so up to 20% on one market
+when both hit it. Done for the New York day after 3 losses across both; an open bet counts as a possible loss, so it is never more than 3.
+A second account makes the same bets at 3% for comparison. The 10-14 minute bets count for markets closing after 2:00 PM ET on
+Dec 23, 2026, the final-minute bets after 3:00 PM. `/auto` returns both accounts. No order code and no exchange login.
