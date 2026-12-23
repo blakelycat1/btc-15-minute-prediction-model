@@ -2,8 +2,8 @@
 
 It bets every 10-14 minute paper order that fills. It also traded the final-minute signal for one market on Dec 23, 2026; that is
 switched off by FINAL_UNTIL, and the one bet it made stays in the account.
-Each bet is a share of the balance. Both signals share one limit of 3 losses a day, and a bet still open counts as a possible
-loss, so a day can never end with more than 3.
+Each bet is a share of the balance. There is no daily loss limit. Until STOP_UNTIL it stopped for the day after 3 losses, counting an
+open bet as a possible loss; bets it skipped under that rule stay skipped.
 The account is worked out from the saved bets and actual Kalshi results each time, so a restart cannot lose or repeat a bet.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ SINCE = {"early": 1798052400, "final": 1798056000}     # markets closing after 2
 FINAL_UNTIL = 1798056900                  # final-minute bets switched off after the market that closed at 3:15 PM ET, Dec 23, 2026
 START = 100.
 MAX_LOSSES = 3                            # in one New York day, not in a row, both signals together
+STOP_UNTIL = 1798059600                   # the daily loss stop was removed at 4:00 PM ET, Dec 23, 2026; it still applies to bets before that
 PLANS = {"main": .10, "small": .03}       # share of the balance per bet
 KINDS = ("early", "final")
 
@@ -30,7 +31,7 @@ def contracts(budget, price, kind, size=None):
     while n > 0 and cost(n, price, kind) > budget + .005: n -= 1
     return n
 
-def account(signals, share, now, start=START, max_losses=MAX_LOSSES):
+def account(signals, share, now, start=START, max_losses=MAX_LOSSES, stop_until=STOP_UNTIL):
     """signals: ticker, kind, t, close, side, price, size, minutes, result (yes, no or None), in any order."""
     bal = low = start; losses, bets, open_, skipped = {}, [], [], 0
     def settle(until):
@@ -42,14 +43,14 @@ def account(signals, share, now, start=START, max_losses=MAX_LOSSES):
     for s in sorted(signals, key=lambda s: s["t"]):
         settle(s["t"]); d = day(s["t"]); cash = bal - sum(b["cost"] for b in open_)
         n = contracts(min(bal * share, cash), s["price"], s["kind"], s.get("size"))
-        if losses.get(d, 0) + sum(day(b["t"]) == d for b in open_) >= max_losses or n < 1: skipped += 1; continue
+        if n < 1 or s["t"] < stop_until and losses.get(d, 0) + sum(day(b["t"]) == d for b in open_) >= max_losses: skipped += 1; continue
         b = {**{k: s.get(k) for k in ("ticker", "kind", "t", "close", "minutes", "side", "price", "result")}, "contracts": n, "cost": cost(n, s["price"], s["kind"]), "won": None, "pnl": None, "balance": None}
         bets.append(b); open_.append(b)
     settle(math.inf); today = day(now); mine = [b for b in bets if day(b["t"]) == today]
     tally = lambda x: {"bets": len(x), "settled": sum(b["won"] is not None for b in x), "won": sum(b["won"] is True for b in x), "pnl": round(sum(b["pnl"] or 0 for b in x), 2)}
     return {"share": share, "balance": bal, "lowest": low, **{k: v for k, v in tally(bets).items() if k != "pnl"}, "skipped": skipped, "by": {k: tally([b for b in bets if b["kind"] == k]) for k in KINDS},
             "today": {"bets": len(mine), "won": sum(b["won"] is True for b in mine), "lost": losses.get(today, 0), "pnl": round(sum(b["pnl"] or 0 for b in mine), 2)},
-            "status": "DONE FOR TODAY" if losses.get(today, 0) >= max_losses else "OUT OF MONEY" if bal * share < .05 else "TRADING", "next_bet": round(bal * share, 2),
+            "status": "DONE FOR TODAY" if now < stop_until and losses.get(today, 0) >= max_losses else "OUT OF MONEY" if bal * share < .05 else "TRADING", "next_bet": round(bal * share, 2),
             "open": [b for b in open_ if b["close"] > now], "recent": bets[::-1][:12]}
 
 def signals(store):
@@ -61,4 +62,4 @@ def signals(store):
 
 def summary(store, now, live=None):
     x = signals(store)
-    return {"paper_only": True, "since": SINCE, "final_until": FINAL_UNTIL, "start": START, "max_losses": MAX_LOSSES, **{k: account(x, s, now) for k, s in PLANS.items()}, "order": (live or {}).get("order") if (live or {}).get("counts") else None}
+    return {"paper_only": True, "since": SINCE, "final_until": FINAL_UNTIL, "start": START, "max_losses": MAX_LOSSES if now < STOP_UNTIL else None, "stop_until": STOP_UNTIL, **{k: account(x, s, now) for k, s in PLANS.items()}, "order": (live or {}).get("order") if (live or {}).get("counts") else None}

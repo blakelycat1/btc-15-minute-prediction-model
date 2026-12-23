@@ -25,8 +25,9 @@ the rule and are never counted. Judge it at 1,200 settled fills (several weeks).
 
 ## Auto trader (paper)
 
-`autotrader.py` runs a $100 paper account on the 10-14 minute orders that fill: 10% of the balance per bet, done for the New York day
-after 3 losses. An open bet counts as a possible loss, so it is never more than 3. A second account makes the same bets at 3%.
+`autotrader.py` runs a $100 paper account on the 10-14 minute orders that fill: 10% of the balance per bet, with no daily loss
+limit. A stop after 3 losses in a New York day ran until 4:00 PM ET on Dec 23, 2026 (`STOP_UNTIL`); bets it skipped stay skipped.
+A second account makes the same bets at 3%.
 It counts markets closing after 2:00 PM ET on Dec 23, 2026. The final-minute signal was traded for one market that day (3:15 PM) and
 then switched off with `FINAL_UNTIL`; that bet stays in the account. The final-minute paper test itself still runs.
 `/auto` returns both accounts. No order code and no exchange login.

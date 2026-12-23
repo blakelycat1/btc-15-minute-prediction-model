@@ -2,6 +2,7 @@ import datetime, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import autotrader as A, early as E, finalminute as F
+OLD = {"stop_until": float("inf")}        # the 3-loss rule as it ran before it was removed
 
 at = lambda d, h, m=0, s=0: datetime.datetime(2026, 12, d, h, m, s, tzinfo=A.NY).timestamp()
 def bet(d, h, won, price=.5, side="YES", m=2, kind="early", size=10**6):
@@ -16,10 +17,15 @@ class Auto(unittest.TestCase):
         self.assertEqual([b["contracts"] for b in a["recent"][::-1]], [20, 22, 33]); self.assertEqual([b["balance"] for b in a["recent"][::-1]], [110, 99, 122.1]); self.assertTrue(all(b["cost"] <= 11.01 for b in a["recent"]))
     def test_three_losses_end_the_day_even_with_wins_between(self):
         f = [bet(24, 9, False), bet(24, 10, True), bet(24, 11, False, kind="final"), bet(24, 12, False), bet(24, 13, True), bet(24, 14, True, kind="final")]
-        a = A.account(f, .10, at(24, 15)); self.assertEqual((a["bets"], a["skipped"], a["status"], a["today"]["lost"]), (4, 2, "DONE FOR TODAY", 3))
+        a = A.account(f, .10, at(24, 15), **OLD); self.assertEqual((a["bets"], a["skipped"], a["status"], a["today"]["lost"]), (4, 2, "DONE FOR TODAY", 3))
     def test_new_york_midnight_resets_the_count(self):
         f = [bet(24, 20, False), bet(24, 21, False), bet(24, 22, False), bet(24, 23, True, m=47), bet(25, 0, True, m=1)]
-        a = A.account(f, .10, at(25, 1)); self.assertEqual((a["bets"], a["skipped"], a["status"]), (4, 1, "TRADING")); self.assertEqual(a["today"], {"bets": 1, "won": 1, "lost": 0, "pnl": 7.0})
+        a = A.account(f, .10, at(25, 1), **OLD); self.assertEqual((a["bets"], a["skipped"], a["status"]), (4, 1, "TRADING")); self.assertEqual(a["today"], {"bets": 1, "won": 1, "lost": 0, "pnl": 7.0})
+    def test_no_daily_stop_after_it_was_removed(self):
+        a = A.account([bet(24, h, False) for h in range(6, 14)], .10, at(24, 15)); self.assertEqual((a["bets"], a["skipped"], a["today"]["lost"], a["status"]), (8, 0, 8, "TRADING")); self.assertGreater(a["balance"], 0)
+    def test_bets_skipped_before_the_removal_stay_skipped(self):
+        f = [bet(23, 12, False), bet(23, 13, False), bet(23, 14, False), bet(23, 15, True), bet(23, 16, True)]; self.assertEqual(A.STOP_UNTIL, at(23, 16))
+        a = A.account(f, .10, at(23, 17)); self.assertEqual((a["bets"], a["skipped"], a["won"], a["status"]), (4, 1, 1, "TRADING")); self.assertEqual(A.account(f[:4], .10, at(23, 15, 30))["status"], "DONE FOR TODAY")
     def test_pending_result_is_not_counted(self):
         a = A.account([bet(24, 9, None)], .10, at(24, 9, 5)); self.assertEqual((a["balance"], a["bets"], a["settled"], len(a["open"])), (100, 1, 0, 1))
         self.assertEqual(A.account([bet(24, 9, None)], .10, at(24, 9, 16))["open"], [])
@@ -30,8 +36,8 @@ class Auto(unittest.TestCase):
         self.assertEqual((e["contracts"], f["contracts"]), (20, 23)); self.assertLessEqual(f["cost"], 10); self.assertEqual(a["balance"], round(100 + 10 - f["cost"], 2)); self.assertEqual((a["by"]["early"]["won"], a["by"]["final"]["won"], a["by"]["final"]["bets"]), (1, 0, 1))
     def test_an_open_bet_counts_as_a_possible_third_loss(self):
         two = [bet(24, 7, False), bet(24, 8, False)]
-        for won in (True, False, None): a = A.account(two + [bet(24, 9, won), bet(24, 9, False, kind="final")], .10, at(24, 10)); self.assertEqual((a["bets"], a["skipped"]), (3, 1)); self.assertLessEqual(a["today"]["lost"], 3)
-        a = A.account(two + [bet(24, 9, True), bet(24, 10, True, kind="final")], .10, at(24, 11)); self.assertEqual(a["bets"], 4)
+        for won in (True, False, None): a = A.account(two + [bet(24, 9, won), bet(24, 9, False, kind="final")], .10, at(24, 10), **OLD); self.assertEqual((a["bets"], a["skipped"]), (3, 1)); self.assertLessEqual(a["today"]["lost"], 3)
+        a = A.account(two + [bet(24, 9, True), bet(24, 10, True, kind="final")], .10, at(24, 11), **OLD); self.assertEqual(a["bets"], 4)
     def test_final_minute_pays_the_fee_and_only_buys_what_was_for_sale(self):
         self.assertEqual(A.cost(10, .5, "final"), 5.18); self.assertEqual(A.cost(10, .5, "early"), 5); self.assertEqual(A.cost(10, .978, "final"), 9.80)
         self.assertEqual(A.contracts(10, .5, "final", 10**6), 19); self.assertEqual(A.contracts(10, .5, "final", 7), 7); self.assertEqual(A.contracts(10, .5, "final", None), 0); self.assertEqual(A.contracts(10, .5, "early", 7), 20)
