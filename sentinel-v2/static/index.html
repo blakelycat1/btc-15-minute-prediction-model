@@ -4,7 +4,7 @@
 <body><header class="top"><div class="brand"><div class="mark"><span></span></div><div><strong>SENTINEL</strong><small>V3 / BTC PREDICTIONS</small></div></div><div class="topright"><span class="tag" id="mode">CONNECTING</span><span class="tag paper">PREDICTION ONLY</span><span class="led" id="status"><i></i>WAIT</span></div></header>
 <main>
 <section class="hero"><div><div class="overline">BTC / USD · 15 MINUTE MARKET</div><h1>Bitcoin forecast<span>.</span></h1><p id="source">Waiting for official index and market</p></div><div class="clock"><span>WINDOW CLOSES IN</span><strong id="countdown">—:—</strong><div class="progress"><i id="progress"></i></div><small id="marketTicker">No active contract</small></div></section>
-<div class="notice" id="notice"><b>Prediction only.</b> No real orders. The final-minute test uses paper bets.</div>
+<div class="notice" id="notice"><b>Prediction only.</b> No real orders. The two tests below use paper bets.</div>
 <section class="metrics">
   <article><span id="priceLabel">OFFICIAL BRTI</span><strong id="price">—</strong><small id="spotChange">60s index average —</small></article>
   <article><span>SETTLEMENT STRIKE</span><strong id="strike">—</strong><small id="distance">Distance —</small></article>
@@ -20,6 +20,11 @@
 <div class="bottomInfo"><span id="fmLive">Waiting for data</span><span id="fmFast">At 0.4 s delay —</span></div>
 <div class="tableWrap"><table><thead><tr><th>MARKET</th><th>TIME LEFT</th><th>PAPER BUY</th><th>MY ODDS</th><th>PRICE</th><th>AVAILABLE</th><th>OUTCOME</th><th>PROFIT / CONTRACT</th></tr></thead><tbody id="fmBets"></tbody></table></div>
 <small class="fine">Results use the price 1 second after the signal, after Kalshi's taker fee, and actual Kalshi settlements. Counted from 11:00 AM ET on Dec 23, 2026. Judge it at 100 settled bets, not before. This data comes from the price recorder, so that service has to stay on.</small></section>
+<section class="panel" id="early"><div class="panelHead"><div><h2>10–14 minute test (paper limit orders)</h2><p>With 14 to 10 minutes left, paper-places one limit order on the cheap side when Kalshi is more than 4 points off the model's odds. Cancelled after 60 seconds, otherwise held to the end.</p></div><span class="tag paper" id="eVerdict">Connecting</span></div>
+<div class="structure" id="eStats"></div>
+<div class="bottomInfo"><span id="eLive">Waiting for data</span></div>
+<div class="tableWrap"><table><thead><tr><th>MARKET</th><th>TIME LEFT</th><th>PAPER ORDER</th><th>MY ODDS</th><th>LIMIT PRICE</th><th>FILLED</th><th>OUTCOME</th><th>PROFIT / CONTRACT</th></tr></thead><tbody id="eBets"></tbody></table></div>
+<small class="fine">An order counts as filled only if the other side's price comes all the way to it. Resting orders pay no Kalshi fee in this market. Counted from 12:00 PM ET on Dec 23, 2026, using actual Kalshi settlements. The expected profit is small, so judge it at 1,200 fills, which takes weeks. This data also comes from the price recorder.</small></section>
 <section class="panel"><div class="panelHead"><div><h2>Forecast accuracy by time remaining</h2><p>Fixed checkpoints, compared with finalized Kalshi outcomes. Lower Brier error is better.</p></div><a class="action" href="/api/v3/audit.zip">Forecast audit ZIP ↗</a></div>
 <div class="bottomInfo"><span id="count">0 forecasts · 0 graded</span><span id="v3Compute">Compute timing —</span></div>
 <div class="tableWrap"><table><thead><tr><th>TIME LEFT</th><th>GRADED</th><th>CORRECT</th><th>ACCURACY</th><th>V3 BRIER</th><th>PAIRED COUNT</th><th>V2.2 BRIER*</th><th>V3 BRIER*</th><th>MARKET BRIER*</th></tr></thead><tbody id="v3Scores"></tbody></table></div>

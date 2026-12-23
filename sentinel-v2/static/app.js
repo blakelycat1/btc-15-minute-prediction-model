@@ -40,7 +40,7 @@ function render(s){
   const direction=p==null?'WAIT':p>.5?'YES':p<.5?'NO':'TIE';
   set('mode',demo?'SYNTHETIC DEMO':'LIVE DATA');set('status',healthy?'● PREDICTING':'● WAIT');$('status').className='led'+(healthy?' good':'');
   set('source',demo?'Synthetic demonstration — not real market data':(v.index_transport||s.source||'Waiting for data')+' · actual Kalshi settlement outcomes');
-  $('notice').innerHTML=demo?'<b>SYNTHETIC DEMO:</b> values are illustrative and not scored as live forecasts.':'<b>PREDICTION ONLY:</b> no real orders. The final-minute test uses paper bets. Model accuracy is not yet established.';
+  $('notice').innerHTML=demo?'<b>SYNTHETIC DEMO:</b> values are illustrative and not scored as live forecasts.':'<b>PREDICTION ONLY:</b> no real orders. The two tests below use paper bets. Model accuracy is not yet established.';
   const rem=Math.max(0,Math.floor(s.remaining||0));set('countdown',market?duration(rem):'—:—');$('progress').style.width=Math.min(100,rem/9)+'%';set('marketTicker',market?.ticker||'No active contract');
   set('priceLabel',demo?'SYNTHETIC PRICE':'OFFICIAL BRTI');let price=demo?s.price:m.current??s.index;set('price',usd(price));set('spotChange',s.index_rolling?'60s avg '+usd(s.index_rolling.value)+' ('+s.index_rolling.count+'/60)':'60s index average —');
   set('strike',usd(market?.strike));set('distance',market&&price?'Distance '+usd(price-market.strike):'Distance —');
@@ -78,4 +78,15 @@ function renderFinal(d){
 }
 async function syncFinal(){if(document.hidden)return;try{const r=await fetch(FM_URL,{cache:'no-store'});if(!r.ok)throw Error();renderFinal(await r.json())}catch{set('fmVerdict','RECORDER OFFLINE');set('fmLive','No connection to the price recorder. Numbers shown may be old.')}}
 syncFinal();setInterval(syncFinal,2000);
+/* 10-14 minute paper test: also scored by the price recorder. */
+const EARLY_URL='https://btc-price-delay-recorder.onrender.com/early';
+function renderEarly(d){
+  const b=d.book||{},l=d.live||{},o=l.order;set('eVerdict',d.verdict||'—');
+  $('eStats').innerHTML=cells([['PAPER ORDERS',(b.orders||0)+' ('+(b.filled||0)+' filled)'],['WON',b.settled?b.won+' of '+b.settled:'—'],['AVERAGE PER CONTRACT',sc(b.avg)],['TOTAL, 1 CONTRACT EACH',sd(b.total)],['LIKELY TRUE AVERAGE',b.low==null?'Needs 30 fills':sc(b.low)+' to '+sc(b.high)],['MARKETS CHECKED',d.markets||0]]);
+  const view=l.prob==null?'':' At '+l.minutes+' min: my odds '+pct(l.prob)+' YES, Kalshi '+(l.mid==null?'has no price':pct(l.mid))+'.';
+  set('eLive',(l.note?l.note+', not checking yet.':o?'This market: '+o.side+' order at '+cents(o.price)+', '+({FILLED:'filled',RESTING:'waiting to fill'}[o.state]||'not filled')+'.':l.state==='CHECKING'?'Checking this market.':l.state==='DONE'?'This market: no order.':'Waiting for a market.')+view+(l.counts===false?' (Not counted yet.)':''));
+  renderTable('eBets',(d.recent||[]).map(x=>'<tr><td>'+esc(x.ticker)+'</td><td>'+esc(x.minutes)+' min</td><td>'+esc(x.side)+'</td><td>'+pct(x.prob==null?null:x.side==='YES'?x.prob:1-x.prob)+'</td><td>'+cents(x.price)+'</td><td>'+(x.filled?'Yes':'No')+'</td><td class="'+(x.won==null?'muted':x.won?'up':'down')+'">'+(!x.filled?'—':x.won==null?'PENDING':x.won?'WON':'LOST')+'</td><td class="'+color(x.pnl)+'">'+sc(x.pnl)+'</td></tr>'),8);
+}
+async function syncEarly(){if(document.hidden)return;try{const r=await fetch(EARLY_URL,{cache:'no-store'});if(r.status===503){set('eVerdict','LOADING HISTORY');return}if(!r.ok)throw Error();renderEarly(await r.json())}catch{set('eVerdict','RECORDER OFFLINE');set('eLive','No connection to the price recorder. Numbers shown may be old.')}}
+syncEarly();setInterval(syncEarly,5000);
 sync();setInterval(sync,1000);window.addEventListener('resize',()=>{if(last)chart(last)});
