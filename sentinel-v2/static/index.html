@@ -4,7 +4,7 @@
 <body><header class="top"><div class="brand"><div class="mark"><span></span></div><div><strong>SENTINEL</strong><small>V3 / BTC PREDICTIONS</small></div></div><div class="topright"><span class="tag" id="mode">CONNECTING</span><span class="tag paper">PREDICTION ONLY</span><span class="led" id="status"><i></i>WAIT</span></div></header>
 <main>
 <section class="hero"><div><div class="overline">BTC / USD · 15 MINUTE MARKET</div><h1>Bitcoin forecast<span>.</span></h1><p id="source">Waiting for official index and market</p></div><div class="clock"><span>WINDOW CLOSES IN</span><strong id="countdown">—:—</strong><div class="progress"><i id="progress"></i></div><small id="marketTicker">No active contract</small></div></section>
-<div class="notice" id="notice"><b>Prediction only.</b> No actual or simulated orders. Models are experimental.</div>
+<div class="notice" id="notice"><b>Prediction only.</b> No real orders. The final-minute test uses paper bets.</div>
 <section class="metrics">
   <article><span id="priceLabel">OFFICIAL BRTI</span><strong id="price">—</strong><small id="spotChange">60s index average —</small></article>
   <article><span>SETTLEMENT STRIKE</span><strong id="strike">—</strong><small id="distance">Distance —</small></article>
@@ -15,6 +15,11 @@
   <article class="panel chartPanel"><div class="panelHead"><div><h2>BTC price history</h2><p>Coinbase completed minute bars · context only</p></div><span id="history" class="tag">0 / 180</span></div><canvas id="chart" aria-label="BTC price history graph"></canvas><div class="chartFoot" id="returns"></div></article>
   <article class="panel"><div class="panelHead"><div><h2>Live probabilities</h2><p>Estimated odds of the market outcome</p></div></div><div class="sidePrice"><div><small>YES PROBABILITY</small><b id="yes">—</b></div><div><small>NO PROBABILITY</small><b id="no">—</b></div></div><div class="flowbar"><i id="probbar"></i></div><div class="structure" id="v3Metrics"></div><small class="fine" id="comparison">Market midpoint — · V2.2 reference —</small></article>
 </section>
+<section class="panel" id="finalMinute"><div class="panelHead"><div><h2>Final-minute test (paper bets)</h2><p>With 60 to 30 seconds left, paper-buys a side when Kalshi is over 1¢ cheaper than the odds from the part of the settlement average already known. One bet per market.</p></div><span class="tag paper" id="fmVerdict">Connecting</span></div>
+<div class="structure" id="fmStats"></div>
+<div class="bottomInfo"><span id="fmLive">Waiting for data</span><span id="fmFast">At 0.4 s delay —</span></div>
+<div class="tableWrap"><table><thead><tr><th>MARKET</th><th>TIME LEFT</th><th>PAPER BUY</th><th>MY ODDS</th><th>PRICE</th><th>AVAILABLE</th><th>OUTCOME</th><th>PROFIT / CONTRACT</th></tr></thead><tbody id="fmBets"></tbody></table></div>
+<small class="fine">Results use the price 1 second after the signal, after Kalshi's taker fee, and actual Kalshi settlements. Counted from 11:00 AM ET on Dec 23, 2026. Judge it at 100 settled bets, not before. This data comes from the price recorder, so that service has to stay on.</small></section>
 <section class="panel"><div class="panelHead"><div><h2>Forecast accuracy by time remaining</h2><p>Fixed checkpoints, compared with finalized Kalshi outcomes. Lower Brier error is better.</p></div><a class="action" href="/api/v3/audit.zip">Forecast audit ZIP ↗</a></div>
 <div class="bottomInfo"><span id="count">0 forecasts · 0 graded</span><span id="v3Compute">Compute timing —</span></div>
 <div class="tableWrap"><table><thead><tr><th>TIME LEFT</th><th>GRADED</th><th>CORRECT</th><th>ACCURACY</th><th>V3 BRIER</th><th>PAIRED COUNT</th><th>V2.2 BRIER*</th><th>V3 BRIER*</th><th>MARKET BRIER*</th></tr></thead><tbody id="v3Scores"></tbody></table></div>

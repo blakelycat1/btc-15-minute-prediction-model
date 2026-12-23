@@ -40,7 +40,7 @@ function render(s){
   const direction=p==null?'WAIT':p>.5?'YES':p<.5?'NO':'TIE';
   set('mode',demo?'SYNTHETIC DEMO':'LIVE DATA');set('status',healthy?'● PREDICTING':'● WAIT');$('status').className='led'+(healthy?' good':'');
   set('source',demo?'Synthetic demonstration — not real market data':(v.index_transport||s.source||'Waiting for data')+' · actual Kalshi settlement outcomes');
-  $('notice').innerHTML=demo?'<b>SYNTHETIC DEMO:</b> values are illustrative and not scored as live forecasts.':'<b>PREDICTION ONLY:</b> no simulated or real orders. Model accuracy is not yet established.';
+  $('notice').innerHTML=demo?'<b>SYNTHETIC DEMO:</b> values are illustrative and not scored as live forecasts.':'<b>PREDICTION ONLY:</b> no real orders. The final-minute test uses paper bets. Model accuracy is not yet established.';
   const rem=Math.max(0,Math.floor(s.remaining||0));set('countdown',market?duration(rem):'—:—');$('progress').style.width=Math.min(100,rem/9)+'%';set('marketTicker',market?.ticker||'No active contract');
   set('priceLabel',demo?'SYNTHETIC PRICE':'OFFICIAL BRTI');let price=demo?s.price:m.current??s.index;set('price',usd(price));set('spotChange',s.index_rolling?'60s avg '+usd(s.index_rolling.value)+' ('+s.index_rolling.count+'/60)':'60s index average —');
   set('strike',usd(market?.strike));set('distance',market&&price?'Distance '+usd(price-market.strike):'Distance —');
@@ -63,4 +63,19 @@ function render(s){
   set('lastUpdate','Last updated '+new Date(s.updated_wall*1000).toLocaleTimeString());
 }
 async function sync(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error();render(await r.json())}catch{set('status','OFFLINE');$('status').className='led';set('decision','WAIT');set('yes','—');set('no','—');set('confidence','Disconnected');set('expected','—');set('lastUpdate','Disconnected — displayed values may be stale')}}
+/* Final-minute paper test: scored by the price recorder, shown here. It never touches the V3 forecasts. */
+const FM_URL='https://btc-price-delay-recorder.onrender.com/finalminute';
+const sc=v=>v==null?'—':(v>=0?'+':'−')+Math.abs(v*100).toFixed(1)+'¢';
+const sd=v=>v==null?'—':(v>=0?'+$':'−$')+Math.abs(v).toFixed(2);
+function renderFinal(d){
+  const p=d.books?.[d.primary]||{},f=d.books?.['0.4']||{},l=d.live||{};
+  set('fmVerdict',d.verdict||'—');
+  $('fmStats').innerHTML=cells([['PAPER BETS',(p.bets||0)+' ('+(p.settled||0)+' settled)'],['WON',p.settled?p.won+' of '+p.settled:'—'],['AVERAGE PER CONTRACT',sc(p.avg)],['TOTAL, 1 CONTRACT EACH',sd(p.total)],['LIKELY TRUE AVERAGE',p.low==null?'Needs 10 bets':sc(p.low)+' to '+sc(p.high)],['MARKETS CHECKED',d.markets||0]]);
+  const s=l.left==null?'':Math.max(0,Math.round(l.left))+' s left';
+  set('fmLive',l.state==='CHECKING'?'Checking now, '+s+': odds '+pct(l.prob)+' YES · YES costs '+cents(l.yes_ask)+' · NO costs '+cents(l.no_ask)+(l.filled?' · paper-bought '+l.filled[0]+' at '+cents(l.filled[1]):l.signal?' · signal '+l.signal:' · no gap'):l.state==='WAITING'?'Waiting for the last minute':l.state==='DONE'?(l.filled?'This market: paper-bought '+l.filled[0]+' at '+cents(l.filled[1]):'This market: no more checks'):l.state==='NO DATA'?'Missing price data, not checking':'Waiting for a market');
+  set('fmFast','At 0.4 s delay: '+(f.settled?sc(f.avg)+' over '+f.settled+' bets':'—'));
+  renderTable('fmBets',(d.recent||[]).map(b=>'<tr><td>'+esc(b.ticker)+'</td><td>'+Math.round(b.left_s)+' s</td><td>'+esc(b.side)+'</td><td>'+pct(b.prob)+'</td><td>'+cents(b.price)+'</td><td>'+esc(Number(b.size).toLocaleString())+'</td><td class="'+(b.won==null?'muted':b.won?'up':'down')+'">'+(b.won==null?'PENDING':b.won?'WON':'LOST')+'</td><td class="'+color(b.pnl)+'">'+sc(b.pnl)+'</td></tr>'),8);
+}
+async function syncFinal(){if(document.hidden)return;try{const r=await fetch(FM_URL,{cache:'no-store'});if(!r.ok)throw Error();renderFinal(await r.json())}catch{set('fmVerdict','RECORDER OFFLINE');set('fmLive','No connection to the price recorder. Numbers shown may be old.')}}
+syncFinal();setInterval(syncFinal,2000);
 sync();setInterval(sync,1000);window.addEventListener('resize',()=>{if(last)chart(last)});
