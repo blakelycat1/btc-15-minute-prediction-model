@@ -187,6 +187,19 @@ def status():
                 "updates": dict(S.count), "errors": dict(S.errors), "files": len(fs), "mb": round(sum(f.stat().st_size for f in fs) / 1e6, 2),
                 "disk_free_mb": round(shutil.disk_usage(DATA).free / 1e6), "permanent_storage": os.path.ismount(DATA)}
 
+_AN = {"t": 0., "text": ""}; _AN_LOCK = threading.Lock()
+def analysis():
+    """Read-only: runs analyze.py on the saved hourly files, at most once every 10 minutes."""
+    import contextlib, io, analyze
+    with _AN_LOCK:
+        if time.time() - _AN["t"] > 600 or not _AN["text"]:
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf): analyze.report(analyze.load(str(DATA)))
+            except Exception as e: buf.write(f"analysis failed: {type(e).__name__}\n")
+            _AN.update(t=time.time(), text=buf.getvalue())
+        return _AN["text"]
+
 class Web(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def out(self, code, body, kind="application/json"):
@@ -195,6 +208,7 @@ class Web(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         if p in ("/", "/status"): return self.out(200, json.dumps(status(), indent=1).encode())
         if p == "/healthz": return self.out(200, b"ok", "text/plain")
+        if p == "/analysis": return self.out(200, analysis().encode(), "text/plain; charset=utf-8")
         if p == "/files": return self.out(200, json.dumps([[f.name, f.stat().st_size] for f in sorted(DATA.glob("ticks2_*.csv.gz"))]).encode())
         n = p.removeprefix("/files/")
         if p.startswith("/files/") and re.fullmatch(r"ticks2_\d{8}_\d{2}\.csv\.gz", n) and (DATA / n).exists():
