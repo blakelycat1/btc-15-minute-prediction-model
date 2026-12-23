@@ -53,7 +53,7 @@ class FinalMinute(unittest.TestCase):
         self.assertAlmostEqual(o["books"]["1.0"]["avg"], -.6 - F.fee(.6)); self.assertIn("Too early: 1 of 100", o["verdict"])
         F.settle(self.s, lambda t: "yes", CLOSE + 60); self.assertAlmostEqual(F.summary(self.s)["books"]["1.0"]["avg"], -.6 - F.fee(.6))
     def test_no_order_code(self):
-        src = "".join((Path(F.__file__).parent / f).read_text() for f in ("finalminute.py", "recorder.py", "kalshi.py")).lower()
+        src = "".join((Path(F.__file__).parent / f).read_text() for f in ("finalminute.py", "early.py", "recorder.py", "kalshi.py")).lower()
         for bad in ("/portfolio", "create_order", "method=\"post\"", "client_order_id"): self.assertNotIn(bad, src)
 
 if __name__ == "__main__": unittest.main()

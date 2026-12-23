@@ -8,7 +8,7 @@ import collections, gzip, json, os, re, shutil, threading, time, urllib.parse, u
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from kalshi import epoch, finite, index_auth_headers
-import finalminute
+import early, finalminute
 
 DATA = Path(os.getenv("RECORDER_DATA_DIR", "data"))
 STEP = .2
@@ -76,7 +76,7 @@ class State:
     def _p(v): return [v[0], f"{v[1]:.3f}" if v[1] else ""]
 
 S = State()
-FM = {"store": None, "engine": None}     # final-minute paper test; a fault here must never stop the recording
+FM = {"store": None, "engine": None, "early": None}     # paper tests; a fault here must never stop the recording
 
 def signed(path="/trade-api/ws/v2"):
     with open(os.environ["KALSHI_PRIVATE_KEY_PATH"], "rb") as f:
@@ -177,6 +177,9 @@ def sampler():
         if FM["engine"]:
             try: FM["engine"].row([str(x) for x in row])
             except Exception as e: S.fail("finalminute", e)
+        if FM["early"]:
+            try: FM["early"].row([str(x) for x in row])
+            except Exception as e: S.fail("early", e)
         if now - flushed >= 15 or time.gmtime(now).tm_hour != time.gmtime(flushed).tm_hour:
             try:
                 if shutil.disk_usage(DATA).free < 40e6: raise OSError("disk nearly full")
@@ -198,6 +201,16 @@ def finalminute_loop():
             if not replayed: finalminute.replay(FM["store"], DATA); replayed = True
             finalminute.settle(FM["store"], outcome); S.errors.pop("finalminute", None)
         except Exception as e: S.fail("finalminute", e)
+        time.sleep(20)
+
+def early_loop():
+    """Rebuild 4 hours of price history from the saved files, then go live and collect actual results."""
+    while True:
+        try:
+            if not FM["early"]:
+                e = early.Engine(FM["store"]); early.catch_up(e, DATA); FM["early"] = e
+            early.settle(FM["store"], outcome); S.errors.pop("early", None)
+        except Exception as e: S.fail("early", e)
         time.sleep(20)
 
 def status():
@@ -235,6 +248,9 @@ class Web(BaseHTTPRequestHandler):
         if p == "/finalminute":
             if not FM["store"]: return self.out(503, b"{}", public=True)
             return self.out(200, json.dumps(finalminute.summary(FM["store"], FM["engine"].live)).encode(), public=True)
+        if p == "/early":
+            if not FM["early"]: return self.out(503, b"{}", public=True)
+            return self.out(200, json.dumps(early.summary(FM["store"], FM["early"].live)).encode(), public=True)
         if p == "/files": return self.out(200, json.dumps([[f.name, f.stat().st_size] for f in sorted(DATA.glob("ticks2_*.csv.gz"))]).encode())
         n = p.removeprefix("/files/")
         if p.startswith("/files/") and re.fullmatch(r"ticks2_\d{8}_\d{2}\.csv\.gz", n) and (DATA / n).exists():
@@ -244,7 +260,7 @@ class Web(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     try: DATA.mkdir(parents=True, exist_ok=True); (DATA / ".w").touch()
     except OSError: DATA = Path("data"); DATA.mkdir(exist_ok=True); print("No permanent disk yet: using temporary storage", flush=True)
-    try: FM["store"] = finalminute.Store(DATA / "finalminute.sqlite3"); FM["engine"] = finalminute.Engine(FM["store"]); threading.Thread(target=finalminute_loop, daemon=True).start()
+    try: FM["store"] = finalminute.Store(DATA / "finalminute.sqlite3"); FM["engine"] = finalminute.Engine(FM["store"]); threading.Thread(target=finalminute_loop, daemon=True).start(); threading.Thread(target=early_loop, daemon=True).start()
     except Exception as e: S.fail("finalminute", e)
     for fn, a in [(market_loop, ()), (book_loop, ()), (sampler, ())] + [(stream, (n,)) for n in ("brti", *URLS)]:
         threading.Thread(target=fn, args=a, daemon=True).start()
