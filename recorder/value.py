@@ -26,20 +26,25 @@ def error(mid, odds, prev=None, kalshi_move=None, btc_move=None):
     x = {"m": mid - .5, "m3": (mid - .5) ** 3, "gap": odds - mid, "prev": 0. if prev is None else prev - .5, "dk": kalshi_move or 0., "db": btc_move or 0.}
     return BASE + sum(WEIGHTS[k] * x[k] for k in WEIGHTS)
 
-def signal(bid, ask, e):
+def signal(bid, ask, e, edge=EDGE):
     """Side and expected profit, or None. Buying NO at 1-bid pays the same fee as YES at bid."""
     m = (bid + ask) / 2
     for side, v in (("YES", e - (ask - m) - fee(ask)), ("NO", -e - (m - bid) - fee(bid))):
-        if v > EDGE: return side, v
+        if v > edge: return side, v
     return None
 
 class Engine(early.Engine):
-    """Feed it recorder rows in order. Shares the price history and volatility odds of the 10-14 minute test."""
+    """Feed it recorder rows in order. Shares the price history and volatility odds of the 10-14 minute test.
+    strong.py reuses everything here except `estimate`, the bar and the table names."""
+    name, edge = "value", EDGE
     def __init__(self, store, since=SINCE):
         super().__init__(store, since); self.last_market = None
-        store.run("CREATE TABLE IF NOT EXISTS value_markets(ticker TEXT PRIMARY KEY, close REAL, checks INTEGER, result TEXT)")
-        store.run("CREATE TABLE IF NOT EXISTS value_bets(ticker TEXT PRIMARY KEY, close REAL, t REAL, minutes INTEGER, side TEXT, prob REAL, mid REAL, was REAL, price REAL, size INTEGER, fee REAL, expected REAL)")
-        self.done = {r["ticker"] for r in store.run("SELECT ticker FROM value_markets")}
+        store.run(f"CREATE TABLE IF NOT EXISTS {self.name}_markets(ticker TEXT PRIMARY KEY, close REAL, checks INTEGER, result TEXT)")
+        store.run(f"CREATE TABLE IF NOT EXISTS {self.name}_bets(ticker TEXT PRIMARY KEY, close REAL, t REAL, minutes INTEGER, side TEXT, prob REAL, mid REAL, was REAL, price REAL, size INTEGER, fee REAL, expected REAL)")
+        self.done = {r["ticker"] for r in store.run(f"SELECT ticker FROM {self.name}_markets")}
+    def estimate(self, h, end, strike, mid, o, prev, kalshi_move):
+        s0, s1 = self.closes.get(end - 1), self.closes.get(end)
+        return error(mid, o, prev, kalshi_move, (s1 / s0 - 1) / math.sqrt(self.var(end)) if s0 and h < CHECKS[0] else None)
     def finish(self):
         m, self.m = self.m, None
         if not m: return
@@ -47,7 +52,7 @@ class Engine(early.Engine):
         if at_open: self.basis.append(m["strike"] - at_open)
         self.last_market = (m["close"], m["strike"])
         if m["checks"] and m["counts"]:
-            self.store.run("INSERT OR IGNORE INTO value_markets VALUES(?,?,?,NULL)", (m["ticker"], m["close"], m["checks"])); self.done.add(m["ticker"])
+            self.store.run(f"INSERT OR IGNORE INTO {self.name}_markets VALUES(?,?,?,NULL)", (m["ticker"], m["close"], m["checks"])); self.done.add(m["ticker"])
     def row(self, r):
         now = float(r[0]); k = int(now // 60)
         if self.minute is not None and k != self.minute and self.px:
@@ -70,31 +75,31 @@ class Engine(early.Engine):
             if now < q["t"] + 5 and a is not None and 0 < a < 1 and a <= q["was"] + SLIP and (size or 0) >= 1:
                 m["bet"] = {"side": q["side"], "price": a, "minutes": q["minutes"]}
                 if m["counts"]:
-                    self.store.run("INSERT OR IGNORE INTO value_bets VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (ticker, close, now, q["minutes"], q["side"], q["prob"], q["mid"], q["was"], a, int(size), round(fee(a), 6), round(q["expected"], 4)))
+                    self.store.run(f"INSERT OR IGNORE INTO {self.name}_bets VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (ticker, close, now, q["minutes"], q["side"], q["prob"], q["mid"], q["was"], a, int(size), round(fee(a), 6), round(q["expected"], 4)))
         while m["next"] and left <= m["next"][0]:
             h = m["next"].pop(0)
             if left < h - 5: continue                               # arrived late: skip this check, never backdate it
             end = int(round((close - h) / 60)); o = self.odds(end, strike, h); mid = (bid + ask) / 2 if bid is not None and ask is not None else None
             if mid is not None: m["mids"][h] = mid
             if o is None: m["last"] = {"note": "Collecting price history"}; continue
+            before = m["mids"].get(h + 60); e = self.estimate(h, end, strike, mid, o, m["prev"], mid - before if before is not None else None) if mid is not None else None
+            if mid is not None and e is None: m["last"] = {"note": "Collecting candle history"}; continue
             m["checks"] += 1; m["last"] = {"minutes": h // 60, "mid": mid}
             if mid is None: continue
-            s0, s1, before = self.closes.get(end - 1), self.closes.get(end), m["mids"].get(h + 60)
-            e = error(mid, o, m["prev"], mid - before if before is not None else None, (s1 / s0 - 1) / math.sqrt(self.var(end)) if s0 and h < CHECKS[0] else None)
             p = min(.99, max(.01, mid + e)); m["last"]["prob"] = round(p, 4)
             if m["bet"] or m["ask"] or not (ask > bid and bid > .05 and ask < .95): continue
-            g = signal(bid, ask, e)
+            g = signal(bid, ask, e, self.edge)
             if g: m["ask"] = {"t": now, "side": g[0], "was": price[g[0]][0], "prob": round(p, 4), "mid": mid, "minutes": h // 60, "expected": g[1]}
         self.live = {"ticker": ticker, "left": round(left, 1), "counts": m["counts"], **m["last"], "bet": m["bet"], "state": "CHECKING" if m["next"] else "DONE"}
 
-def settle(store, fetch, now=None):
-    for m in store.run("SELECT ticker FROM value_markets WHERE result IS NULL AND close<?", ((now or time.time()) - 5,)):
+def settle(store, fetch, now=None, name="value"):
+    for m in store.run(f"SELECT ticker FROM {name}_markets WHERE result IS NULL AND close<?", ((now or time.time()) - 5,)):
         r = fetch(m["ticker"])
-        if r in ("yes", "no"): store.run("UPDATE value_markets SET result=? WHERE ticker=? AND result IS NULL", (r, m["ticker"]))
+        if r in ("yes", "no"): store.run(f"UPDATE {name}_markets SET result=? WHERE ticker=? AND result IS NULL", (r, m["ticker"]))
 
-def summary(store, live=None):
-    ms = {m["ticker"]: m["result"] for m in store.run("SELECT * FROM value_markets WHERE close>?", (SINCE,))}
-    bets = store.run("SELECT * FROM value_bets WHERE close>? ORDER BY t DESC", (SINCE,)); x = []
+def summary(store, live=None, name="value", since=SINCE, target=TARGET):
+    ms = {m["ticker"]: m["result"] for m in store.run(f"SELECT * FROM {name}_markets WHERE close>?", (since,))}
+    bets = store.run(f"SELECT * FROM {name}_bets WHERE close>? ORDER BY t DESC", (since,)); x = []
     for b in bets:
         b["result"] = ms.get(b["ticker"]); b["won"] = b["pnl"] = None
         if b["result"]: b["won"] = b["result"] == b["side"].lower(); b["pnl"] = round(b["won"] - b["price"] - b["fee"], 4); x.append(b["pnl"])
@@ -102,5 +107,5 @@ def summary(store, live=None):
     if n:
         mean = sum(x) / n; out.update(won=sum(bool(b["won"]) for b in bets), total=round(sum(x), 4), avg=round(mean, 4))
         if n >= 30: s = 1.96 * math.sqrt(sum((v - mean) ** 2 for v in x) / (n - 1) / n); out.update(low=round(mean - s, 4), high=round(mean + s, 4))
-    verdict = f"Too early: {n:,} of {TARGET:,} bets" if n < TARGET else "Holding up" if out["low"] > 0 else "Losing" if out["high"] < 0 else "Not proven"
-    return {"paper_only": True, "since": SINCE, "target": TARGET, "verdict": verdict, "markets": len(ms), "book": out, "live": live or {}, "recent": bets[:12]}
+    verdict = f"Too early: {n:,} of {target:,} bets" if n < target else "Holding up" if out["low"] > 0 else "Losing" if out["high"] < 0 else "Not proven"
+    return {"paper_only": True, "since": since, "target": target, "verdict": verdict, "markets": len(ms), "book": out, "live": live or {}, "recent": bets[:12]}
