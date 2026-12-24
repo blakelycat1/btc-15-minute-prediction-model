@@ -63,32 +63,9 @@ function render(s){
   set('lastUpdate','Last updated '+new Date(s.updated_wall*1000).toLocaleTimeString());
 }
 async function sync(){try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error();render(await r.json())}catch{set('status','OFFLINE');$('status').className='led';set('decision','WAIT');set('yes','—');set('no','—');set('confidence','Disconnected');set('expected','—');set('lastUpdate','Disconnected — displayed values may be stale')}}
-/* Final-minute paper test: scored by the price recorder, shown here. It never touches the V3 forecasts. */
-const FM_URL='https://btc-price-delay-recorder.onrender.com/finalminute';
+/* Money formats shared by the paper panels. */
 const sc=v=>v==null?'—':(v>=0?'+':'−')+Math.abs(v*100).toFixed(1)+'¢';
 const sd=v=>v==null?'—':(v>=0?'+$':'−$')+Math.abs(v).toFixed(2);
-function renderFinal(d){
-  const p=d.books?.[d.primary]||{},f=d.books?.['0.4']||{},l=d.live||{};
-  set('fmVerdict',d.verdict||'—');
-  $('fmStats').innerHTML=cells([['PAPER BETS',(p.bets||0)+' ('+(p.settled||0)+' settled)'],['WON',p.settled?p.won+' of '+p.settled:'—'],['AVERAGE PER CONTRACT',sc(p.avg)],['TOTAL, 1 CONTRACT EACH',sd(p.total)],['LIKELY TRUE AVERAGE',p.low==null?'Needs 10 bets':sc(p.low)+' to '+sc(p.high)],['MARKETS CHECKED',d.markets||0]]);
-  const s=l.left==null?'':Math.max(0,Math.round(l.left))+' s left';
-  set('fmLive',l.state==='CHECKING'?'Checking now, '+s+': odds '+pct(l.prob)+' YES · YES costs '+cents(l.yes_ask)+' · NO costs '+cents(l.no_ask)+(l.filled?' · paper-bought '+l.filled[0]+' at '+cents(l.filled[1]):l.signal?' · signal '+l.signal:' · no gap'):l.state==='WAITING'?'Waiting for the last minute':l.state==='DONE'?(l.filled?'This market: paper-bought '+l.filled[0]+' at '+cents(l.filled[1]):'This market: no more checks'):l.state==='NO DATA'?'Missing price data, not checking':'Waiting for a market');
-  set('fmFast','At 0.4 s delay: '+(f.settled?sc(f.avg)+' over '+f.settled+' bets':'—'));
-  renderTable('fmBets',(d.recent||[]).map(b=>'<tr><td>'+esc(b.ticker)+'</td><td>'+Math.round(b.left_s)+' s</td><td>'+esc(b.side)+'</td><td>'+pct(b.prob)+'</td><td>'+cents(b.price)+'</td><td>'+esc(Number(b.size).toLocaleString())+'</td><td class="'+(b.won==null?'muted':b.won?'up':'down')+'">'+(b.won==null?'PENDING':b.won?'WON':'LOST')+'</td><td class="'+color(b.pnl)+'">'+sc(b.pnl)+'</td></tr>'),8);
-}
-async function syncFinal(){if(document.hidden)return;try{const r=await fetch(FM_URL,{cache:'no-store'});if(!r.ok)throw Error();renderFinal(await r.json())}catch{set('fmVerdict','RECORDER OFFLINE');set('fmLive','No connection to the price recorder. Numbers shown may be old.')}}
-syncFinal();setInterval(syncFinal,2000);
-/* 10-14 minute paper test: also scored by the price recorder. */
-const EARLY_URL='https://btc-price-delay-recorder.onrender.com/early';
-function renderEarly(d){
-  const b=d.book||{},l=d.live||{},o=l.order;set('eVerdict',d.verdict||'—');
-  $('eStats').innerHTML=cells([['PAPER ORDERS',(b.orders||0)+' ('+(b.filled||0)+' filled)'],['WON',b.settled?b.won+' of '+b.settled:'—'],['AVERAGE PER CONTRACT',sc(b.avg)],['TOTAL, 1 CONTRACT EACH',sd(b.total)],['LIKELY TRUE AVERAGE',b.low==null?'Needs 30 fills':sc(b.low)+' to '+sc(b.high)],['MARKETS CHECKED',d.markets||0]]);
-  const view=l.prob==null?'':' At '+l.minutes+' min: my odds '+pct(l.prob)+' YES, Kalshi '+(l.mid==null?'has no price':pct(l.mid))+'.';
-  set('eLive',(l.note?l.note+', not checking yet.':o?'This market: '+o.side+' order at '+cents(o.price)+', '+({FILLED:'filled',RESTING:'waiting to fill'}[o.state]||'not filled')+'.':l.state==='CHECKING'?'Checking this market.':l.state==='DONE'?'This market: no order.':'Waiting for a market.')+view+(l.counts===false?' (Not counted yet.)':''));
-  renderTable('eBets',(d.recent||[]).map(x=>'<tr><td>'+esc(x.ticker)+'</td><td>'+esc(x.minutes)+' min</td><td>'+esc(x.side)+'</td><td>'+pct(x.prob==null?null:x.side==='YES'?x.prob:1-x.prob)+'</td><td>'+cents(x.price)+'</td><td>'+(x.filled?'Yes':'No')+'</td><td class="'+(x.won==null?'muted':x.won?'up':'down')+'">'+(!x.filled?'—':x.won==null?'PENDING':x.won?'WON':'LOST')+'</td><td class="'+color(x.pnl)+'">'+sc(x.pnl)+'</td></tr>'),8);
-}
-async function syncEarly(){if(document.hidden)return;try{const r=await fetch(EARLY_URL,{cache:'no-store'});if(r.status===503){set('eVerdict','LOADING HISTORY');return}if(!r.ok)throw Error();renderEarly(await r.json())}catch{set('eVerdict','RECORDER OFFLINE');set('eLive','No connection to the price recorder. Numbers shown may be old.')}}
-syncEarly();setInterval(syncEarly,5000);
 /* Value model paper test: scored by the price recorder. */
 const VALUE_URL='https://btc-price-delay-recorder.onrender.com/value',STRONG_URL='https://btc-price-delay-recorder.onrender.com/strong';
 function renderValue(d,i='v'){
@@ -103,8 +80,8 @@ const syncModels=()=>{syncValue();syncValue(STRONG_URL,'s')};syncModels();setInt
 /* Paper auto trader: the account is kept by the price recorder. */
 const AUTO_URL='https://btc-price-delay-recorder.onrender.com/auto';
 function renderAuto(d){
-  const a=d.main||{},b=d.small||{},t=a.today||{},o=d.order,by=a.by||{},open=a.open||[],sig=k=>k==='final'?'Final minute':k==='value'?'Value model':'10–14 min',rec=k=>{const x=by[k];return x&&x.settled?x.won+' of '+x.settled+' won · '+sd(x.pnl):'None yet'};set('aStatus',a.status||'—');
-  $('aStats').innerHTML=cells([['BALANCE',usd(a.balance)],['TODAY',(t.pnl==null?'—':sd(t.pnl))+' · '+(t.won||0)+' won, '+(t.lost||0)+' lost'],['NEXT BET, 10%',a.status==='TRADING'?usd(a.next_bet):'—'],['VALUE MODEL BETS',rec('value')],['10–14 MIN BETS (OFF)',rec('early')],['SAME BETS AT 3%',usd(b.balance)]]);
+  const a=d.main||{},t=a.today||{},o=d.order,by=a.by||{},open=a.open||[],sig=k=>k==='final'?'Final minute':k==='value'?'Value model':'10–14 min',rec=k=>{const x=by[k];return x&&x.settled?x.won+' of '+x.settled+' won · '+sd(x.pnl):'None yet'};set('aStatus',a.status||'—');
+  $('aStats').innerHTML=cells([['BALANCE',usd(a.balance)],['TODAY',(t.pnl==null?'—':sd(t.pnl))+' · '+(t.won||0)+' won, '+(t.lost||0)+' lost'],['NEXT BET, 3%',a.status==='TRADING'?usd(a.next_bet):'—'],['VALUE MODEL BETS',rec('value')],['OLDER BETS',((by.early||{}).won||0)+((by.final||{}).won||0)+' of '+(((by.early||{}).settled||0)+((by.final||{}).settled||0))+' won · '+sd(((by.early||{}).pnl||0)+((by.final||{}).pnl||0))],['LOWEST BALANCE',usd(a.lowest)]]);
   set('aLive',a.status==='DONE FOR TODAY'?'3 losses today, so it is done until midnight ET. Bets skipped so far: '+(a.skipped||0)+'.':a.status==='OUT OF MONEY'?'The balance is too small to bet.':open.length?'In a bet: '+open.map(x=>x.side+' at '+cents(x.price)+' ('+sig(x.kind)+')').join(' and ')+'.':o&&o.state==='RESTING'?'Limit order waiting: '+o.side+' at '+cents(o.price)+'. It bets only if this fills.':'Waiting for the next signal.');
   renderTable('aBets',(a.recent||[]).map(x=>'<tr><td>'+esc(new Date(x.t*1000).toLocaleString('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))+'</td><td>'+sig(x.kind)+'</td><td>'+esc(x.side)+' at '+cents(x.price)+'</td><td>'+esc(x.contracts)+'</td><td>'+usd(x.cost)+'</td><td class="'+(x.won==null?'muted':x.won?'up':'down')+'">'+(x.won==null?'PENDING':x.won?'WON':'LOST')+'</td><td class="'+color(x.pnl)+'">'+(x.pnl==null?'—':sd(x.pnl))+'</td><td>'+usd(x.balance)+'</td></tr>'),8);
 }
