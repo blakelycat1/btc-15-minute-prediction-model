@@ -25,6 +25,11 @@
 <div class="bottomInfo"><span id="vLive">Waiting for data</span></div>
 <div class="tableWrap"><table><thead><tr><th>MARKET</th><th>TIME LEFT</th><th>PAPER BUY</th><th>MODEL ODDS</th><th>PRICE</th><th>AVAILABLE</th><th>OUTCOME</th><th>PROFIT / CONTRACT</th></tr></thead><tbody id="vBets"></tbody></table></div>
 <small class="fine">Results use the price 1 second after the signal, after Kalshi's taker fee, and actual Kalshi settlements. Counted from 12:00 PM ET on Dec 24, 2026. The expected profit is only 1 to 2¢ per contract, so it takes about 3,000 bets to judge, which is many months. This data comes from the price recorder.</small></section>
+<section class="panel" id="strong"><div class="panelHead"><div><h2>Candle model test (paper bets)</h2><p>The stronger version: adds 5-minute candle signals and high-low volatility, and only paper-buys when it expects over 3¢ profit after the spread and fee. One bet per market, 14 to 8 minutes left.</p></div><span class="tag paper" id="sVerdict">Connecting</span></div>
+<div class="structure" id="sStats"></div>
+<div class="bottomInfo"><span id="sLive">Waiting for data</span></div>
+<div class="tableWrap"><table><thead><tr><th>MARKET</th><th>TIME LEFT</th><th>PAPER BUY</th><th>MODEL ODDS</th><th>PRICE</th><th>AVAILABLE</th><th>OUTCOME</th><th>PROFIT / CONTRACT</th></tr></thead><tbody id="sBets"></tbody></table></div>
+<small class="fine">Same scoring as the value model test: the price 1 second after the signal, after Kalshi's taker fee, on actual Kalshi settlements. Counted from 4:00 PM ET on Dec 24, 2026. It bets only a few times a day, so 1,400 bets takes about a year. The auto trader does not follow this one.</small></section>
 <section class="panel" id="finalMinute"><div class="panelHead"><div><h2>Final-minute test (paper bets)</h2><p>With 60 to 30 seconds left, paper-buys a side when Kalshi is over 1¢ cheaper than the odds from the part of the settlement average already known. One bet per market.</p></div><span class="tag paper" id="fmVerdict">Connecting</span></div>
 <div class="structure" id="fmStats"></div>
 <div class="bottomInfo"><span id="fmLive">Waiting for data</span><span id="fmFast">At 0.4 s delay —</span></div>

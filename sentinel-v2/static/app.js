@@ -90,16 +90,16 @@ function renderEarly(d){
 async function syncEarly(){if(document.hidden)return;try{const r=await fetch(EARLY_URL,{cache:'no-store'});if(r.status===503){set('eVerdict','LOADING HISTORY');return}if(!r.ok)throw Error();renderEarly(await r.json())}catch{set('eVerdict','RECORDER OFFLINE');set('eLive','No connection to the price recorder. Numbers shown may be old.')}}
 syncEarly();setInterval(syncEarly,5000);
 /* Value model paper test: scored by the price recorder. */
-const VALUE_URL='https://btc-price-delay-recorder.onrender.com/value';
-function renderValue(d){
-  const b=d.book||{},l=d.live||{},o=l.bet;set('vVerdict',d.verdict||'—');
-  $('vStats').innerHTML=cells([['PAPER BETS',b.bets||0],['WON',b.settled?b.won+' of '+b.settled:'—'],['AVERAGE PER CONTRACT',sc(b.avg)],['TOTAL, 1 CONTRACT EACH',sd(b.total)],['LIKELY TRUE AVERAGE',b.low==null?'Needs 30 bets':sc(b.low)+' to '+sc(b.high)],['MARKETS CHECKED',d.markets||0]]);
+const VALUE_URL='https://btc-price-delay-recorder.onrender.com/value',STRONG_URL='https://btc-price-delay-recorder.onrender.com/strong';
+function renderValue(d,i='v'){
+  const b=d.book||{},l=d.live||{},o=l.bet;set(i+'Verdict',d.verdict||'—');
+  $(i+'Stats').innerHTML=cells([['PAPER BETS',b.bets||0],['WON',b.settled?b.won+' of '+b.settled:'—'],['AVERAGE PER CONTRACT',sc(b.avg)],['TOTAL, 1 CONTRACT EACH',sd(b.total)],['LIKELY TRUE AVERAGE',b.low==null?'Needs 30 bets':sc(b.low)+' to '+sc(b.high)],['MARKETS CHECKED',d.markets||0]]);
   const view=l.prob==null?'':' At '+l.minutes+' min: model '+pct(l.prob)+' YES, Kalshi '+(l.mid==null?'has no price':pct(l.mid))+'.';
-  set('vLive',(l.note?l.note+', not checking yet.':o?'This market: bought '+o.side+' at '+cents(o.price)+'.':l.state==='CHECKING'?'Checking this market.':l.state==='DONE'?'This market: no bet.':'Waiting for a market.')+view+(l.counts===false?' (Not counted yet.)':''));
-  renderTable('vBets',(d.recent||[]).map(x=>'<tr><td>'+esc(x.ticker)+'</td><td>'+esc(x.minutes)+' min</td><td>'+esc(x.side)+'</td><td>'+pct(x.side==='YES'?x.prob:1-x.prob)+'</td><td>'+cents(x.price)+'</td><td>'+esc(x.size)+'</td><td class="'+(x.won==null?'muted':x.won?'up':'down')+'">'+(x.won==null?'PENDING':x.won?'WON':'LOST')+'</td><td class="'+color(x.pnl)+'">'+sc(x.pnl)+'</td></tr>'),8);
+  set(i+'Live',(l.note?l.note+', not checking yet.':o?'This market: bought '+o.side+' at '+cents(o.price)+'.':l.state==='CHECKING'?'Checking this market.':l.state==='DONE'?'This market: no bet.':'Waiting for a market.')+view+(l.counts===false?' (Not counted yet.)':''));
+  renderTable(i+'Bets',(d.recent||[]).map(x=>'<tr><td>'+esc(x.ticker)+'</td><td>'+esc(x.minutes)+' min</td><td>'+esc(x.side)+'</td><td>'+pct(x.side==='YES'?x.prob:1-x.prob)+'</td><td>'+cents(x.price)+'</td><td>'+esc(x.size)+'</td><td class="'+(x.won==null?'muted':x.won?'up':'down')+'">'+(x.won==null?'PENDING':x.won?'WON':'LOST')+'</td><td class="'+color(x.pnl)+'">'+sc(x.pnl)+'</td></tr>'),8);
 }
-async function syncValue(){if(document.hidden)return;try{const r=await fetch(VALUE_URL,{cache:'no-store'});if(r.status===503){set('vVerdict','LOADING HISTORY');return}if(!r.ok)throw Error();renderValue(await r.json())}catch{set('vVerdict','RECORDER OFFLINE');set('vLive','No connection to the price recorder. Numbers shown may be old.')}}
-syncValue();setInterval(syncValue,5000);
+async function syncValue(url=VALUE_URL,i='v'){if(document.hidden)return;try{const r=await fetch(url,{cache:'no-store'});if(r.status===503){set(i+'Verdict','LOADING HISTORY');return}if(!r.ok)throw Error();renderValue(await r.json(),i)}catch{set(i+'Verdict','RECORDER OFFLINE');set(i+'Live','No connection to the price recorder. Numbers shown may be old.')}}
+const syncModels=()=>{syncValue();syncValue(STRONG_URL,'s')};syncModels();setInterval(syncModels,5000);
 /* Paper auto trader: the account is kept by the price recorder. */
 const AUTO_URL='https://btc-price-delay-recorder.onrender.com/auto';
 function renderAuto(d){
