@@ -89,11 +89,22 @@ function renderEarly(d){
 }
 async function syncEarly(){if(document.hidden)return;try{const r=await fetch(EARLY_URL,{cache:'no-store'});if(r.status===503){set('eVerdict','LOADING HISTORY');return}if(!r.ok)throw Error();renderEarly(await r.json())}catch{set('eVerdict','RECORDER OFFLINE');set('eLive','No connection to the price recorder. Numbers shown may be old.')}}
 syncEarly();setInterval(syncEarly,5000);
+/* Value model paper test: scored by the price recorder. */
+const VALUE_URL='https://btc-price-delay-recorder.onrender.com/value';
+function renderValue(d){
+  const b=d.book||{},l=d.live||{},o=l.bet;set('vVerdict',d.verdict||'—');
+  $('vStats').innerHTML=cells([['PAPER BETS',b.bets||0],['WON',b.settled?b.won+' of '+b.settled:'—'],['AVERAGE PER CONTRACT',sc(b.avg)],['TOTAL, 1 CONTRACT EACH',sd(b.total)],['LIKELY TRUE AVERAGE',b.low==null?'Needs 30 bets':sc(b.low)+' to '+sc(b.high)],['MARKETS CHECKED',d.markets||0]]);
+  const view=l.prob==null?'':' At '+l.minutes+' min: model '+pct(l.prob)+' YES, Kalshi '+(l.mid==null?'has no price':pct(l.mid))+'.';
+  set('vLive',(l.note?l.note+', not checking yet.':o?'This market: bought '+o.side+' at '+cents(o.price)+'.':l.state==='CHECKING'?'Checking this market.':l.state==='DONE'?'This market: no bet.':'Waiting for a market.')+view+(l.counts===false?' (Not counted yet.)':''));
+  renderTable('vBets',(d.recent||[]).map(x=>'<tr><td>'+esc(x.ticker)+'</td><td>'+esc(x.minutes)+' min</td><td>'+esc(x.side)+'</td><td>'+pct(x.side==='YES'?x.prob:1-x.prob)+'</td><td>'+cents(x.price)+'</td><td>'+esc(x.size)+'</td><td class="'+(x.won==null?'muted':x.won?'up':'down')+'">'+(x.won==null?'PENDING':x.won?'WON':'LOST')+'</td><td class="'+color(x.pnl)+'">'+sc(x.pnl)+'</td></tr>'),8);
+}
+async function syncValue(){if(document.hidden)return;try{const r=await fetch(VALUE_URL,{cache:'no-store'});if(r.status===503){set('vVerdict','LOADING HISTORY');return}if(!r.ok)throw Error();renderValue(await r.json())}catch{set('vVerdict','RECORDER OFFLINE');set('vLive','No connection to the price recorder. Numbers shown may be old.')}}
+syncValue();setInterval(syncValue,5000);
 /* Paper auto trader: the account is kept by the price recorder. */
 const AUTO_URL='https://btc-price-delay-recorder.onrender.com/auto';
 function renderAuto(d){
-  const a=d.main||{},b=d.small||{},t=a.today||{},o=d.order,by=a.by||{},open=a.open||[],sig=k=>k==='final'?'Final minute':'10–14 min',rec=k=>{const x=by[k];return x&&x.settled?x.won+' of '+x.settled+' won · '+sd(x.pnl):'None yet'};set('aStatus',a.status||'—');
-  $('aStats').innerHTML=cells([['BALANCE',usd(a.balance)],['TODAY',(t.pnl==null?'—':sd(t.pnl))+' · '+(t.won||0)+' won, '+(t.lost||0)+' lost'],['NEXT BET, 10%',a.status==='TRADING'?usd(a.next_bet):'—'],['10–14 MIN BETS',rec('early')],['FINAL-MINUTE BETS (OFF)',rec('final')],['SAME BETS AT 3%',usd(b.balance)]]);
+  const a=d.main||{},b=d.small||{},t=a.today||{},o=d.order,by=a.by||{},open=a.open||[],sig=k=>k==='final'?'Final minute':k==='value'?'Value model':'10–14 min',rec=k=>{const x=by[k];return x&&x.settled?x.won+' of '+x.settled+' won · '+sd(x.pnl):'None yet'};set('aStatus',a.status||'—');
+  $('aStats').innerHTML=cells([['BALANCE',usd(a.balance)],['TODAY',(t.pnl==null?'—':sd(t.pnl))+' · '+(t.won||0)+' won, '+(t.lost||0)+' lost'],['NEXT BET, 10%',a.status==='TRADING'?usd(a.next_bet):'—'],['VALUE MODEL BETS',rec('value')],['10–14 MIN BETS (OFF)',rec('early')],['SAME BETS AT 3%',usd(b.balance)]]);
   set('aLive',a.status==='DONE FOR TODAY'?'3 losses today, so it is done until midnight ET. Bets skipped so far: '+(a.skipped||0)+'.':a.status==='OUT OF MONEY'?'The balance is too small to bet.':open.length?'In a bet: '+open.map(x=>x.side+' at '+cents(x.price)+' ('+sig(x.kind)+')').join(' and ')+'.':o&&o.state==='RESTING'?'Limit order waiting: '+o.side+' at '+cents(o.price)+'. It bets only if this fills.':'Waiting for the next signal.');
   renderTable('aBets',(a.recent||[]).map(x=>'<tr><td>'+esc(new Date(x.t*1000).toLocaleString('en-US',{timeZone:'America/New_York',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))+'</td><td>'+sig(x.kind)+'</td><td>'+esc(x.side)+' at '+cents(x.price)+'</td><td>'+esc(x.contracts)+'</td><td>'+usd(x.cost)+'</td><td class="'+(x.won==null?'muted':x.won?'up':'down')+'">'+(x.won==null?'PENDING':x.won?'WON':'LOST')+'</td><td class="'+color(x.pnl)+'">'+(x.pnl==null?'—':sd(x.pnl))+'</td><td>'+usd(x.balance)+'</td></tr>'),8);
 }
