@@ -15,6 +15,9 @@ class Auto(unittest.TestCase):
     def test_ten_percent_of_the_current_balance(self):
         a = A.account([bet(24, 9, True), bet(24, 10, False), bet(24, 11, True, .3, "NO")], .10, at(24, 12))
         self.assertEqual([b["contracts"] for b in a["recent"][::-1]], [20, 22, 33]); self.assertEqual([b["balance"] for b in a["recent"][::-1]], [110, 99, 122.1]); self.assertTrue(all(b["cost"] <= 11.01 for b in a["recent"]))
+    def test_main_account_drops_to_three_percent_without_changing_past_bets(self):
+        c = A.SMALLER_FROM; mk = lambda t: {**bet(24, 9, True), "ticker": f"S{t}", "t": t, "close": t + 600}
+        a = A.account([mk(c - 900), mk(c)], A.PLANS["main"], c + 700); self.assertEqual([b["contracts"] for b in a["recent"][::-1]], [20, 6]); self.assertEqual((a["share"], a["balance"], a["next_bet"]), (.03, 113, 3.39))
     def test_three_losses_end_the_day_even_with_wins_between(self):
         f = [bet(24, 9, False), bet(24, 10, True), bet(24, 11, False, kind="final"), bet(24, 12, False), bet(24, 13, True), bet(24, 14, True, kind="final")]
         a = A.account(f, .10, at(24, 15), **OLD); self.assertEqual((a["bets"], a["skipped"], a["status"], a["today"]["lost"]), (4, 2, "DONE FOR TODAY", 3))

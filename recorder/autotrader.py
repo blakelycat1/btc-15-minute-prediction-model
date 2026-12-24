@@ -2,7 +2,7 @@
 
 From 12:00 PM ET on Dec 24, 2026 it bets every value-model paper bet (value.py). Before that it bet every 10-14 minute paper order
 that filled, and the final-minute signal for one market. EARLY_UNTIL and FINAL_UNTIL switched those off; their bets stay in the account.
-Each bet is a share of the balance. There is no daily loss limit. Until STOP_UNTIL it stopped for the day after 3 losses, counting an
+Each bet is a share of the balance: 10% at first, 3% for bets made from SMALLER_FROM on. There is no daily loss limit. Until STOP_UNTIL it stopped for the day after 3 losses, counting an
 open bet as a possible loss; bets it skipped under that rule stay skipped.
 The account is worked out from the saved bets and actual Kalshi results each time, so a restart cannot lose or repeat a bet.
 """
@@ -17,7 +17,8 @@ FINAL_UNTIL = 1798056900                  # final-minute bets switched off after
 START = 100.
 MAX_LOSSES = 3                            # in one New York day, not in a row, both signals together
 STOP_UNTIL = 1798059600                   # the daily loss stop was removed at 4:00 PM ET, Dec 23, 2026; it still applies to bets before that
-PLANS = {"main": .10, "small": .03}       # share of the balance per bet
+SMALLER_FROM = 1798141860                 # 2:51 PM ET, Dec 24, 2026: the main account went from 10% to 3% a bet. Its balance and past bets are unchanged
+PLANS = {"main": ((0, .10), (SMALLER_FROM, .03)), "small": .03}       # share of the balance per bet, with start times if it changed
 KINDS = ("early", "final", "value")
 
 day = lambda t: datetime.datetime.fromtimestamp(t, NY).strftime("%Y-%m-%d")
@@ -34,6 +35,7 @@ def contracts(budget, price, kind, size=None):
 
 def account(signals, share, now, start=START, max_losses=MAX_LOSSES, stop_until=STOP_UNTIL):
     """signals: ticker, kind, t, close, side, price, size, minutes, result (yes, no or None), in any order."""
+    steps = share if isinstance(share, tuple) else ((0, share),); at = lambda t: [x for a, x in steps if a <= t][-1]
     bal = low = start; losses, bets, open_, skipped = {}, [], [], 0
     def settle(until):
         nonlocal bal, low
@@ -43,11 +45,11 @@ def account(signals, share, now, start=START, max_losses=MAX_LOSSES, stop_until=
             if not b["won"]: losses[day(b["t"])] = losses.get(day(b["t"]), 0) + 1
     for s in sorted(signals, key=lambda s: (s["t"], s["kind"])):
         settle(s["t"]); d = day(s["t"]); cash = bal - sum(b["cost"] for b in open_)
-        n = contracts(min(bal * share, cash), s["price"], s["kind"], s.get("size"))
+        n = contracts(min(bal * at(s["t"]), cash), s["price"], s["kind"], s.get("size"))
         if n < 1 or s["t"] < stop_until and losses.get(d, 0) + sum(day(b["t"]) == d for b in open_) >= max_losses: skipped += 1; continue
         b = {**{k: s.get(k) for k in ("ticker", "kind", "t", "close", "minutes", "side", "price", "result")}, "contracts": n, "cost": cost(n, s["price"], s["kind"]), "won": None, "pnl": None, "balance": None}
         bets.append(b); open_.append(b)
-    settle(math.inf); today = day(now); mine = [b for b in bets if day(b["t"]) == today]
+    settle(math.inf); share = at(now); today = day(now); mine = [b for b in bets if day(b["t"]) == today]
     tally = lambda x: {"bets": len(x), "settled": sum(b["won"] is not None for b in x), "won": sum(b["won"] is True for b in x), "pnl": round(sum(b["pnl"] or 0 for b in x), 2)}
     return {"share": share, "balance": bal, "lowest": low, **{k: v for k, v in tally(bets).items() if k != "pnl"}, "skipped": skipped, "by": {k: tally([b for b in bets if b["kind"] == k]) for k in KINDS},
             "today": {"bets": len(mine), "won": sum(b["won"] is True for b in mine), "lost": losses.get(today, 0), "pnl": round(sum(b["pnl"] or 0 for b in mine), 2)},
